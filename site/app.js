@@ -38,7 +38,7 @@ on("burn-menu","click",e=>{const o=e.target.closest(".burn-opt");if(o?.dataset.m
 on("burn-menu","keydown",e=>{const os=menuOpts(),i=os.indexOf(D.activeElement),k=e.key;if(k==="Escape"){e.preventDefault();closeMenu();burnTr?.focus();}else if(k==="ArrowDown"||k==="ArrowUp"||k==="Home"||k==="End"){e.preventDefault();os[k==="Home"?0:k==="End"?os.length-1:(i+(k==="ArrowDown"?1:-1)+os.length)%os.length]?.focus();}});
 D.addEventListener("click",e=>{if(burnMu&&!burnMu.hidden&&!e.target.closest(".burn-select-wrap"))closeMenu();});
 const syncAdv=()=>{const p=isP2p();if(ptg)ptg.disabled=st.signEnabled;if(sg)sg.disabled=p&&!st.signEnabled;$("adv-toggle")?.classList.toggle("has-value",st.signEnabled||st.p2p);};
-function upEnt(){const p=pi.value,mx=st.kdfProfile===2,b="Slows down password guessing even on supercomputers.";if(!p){tx("pass-entropy",mx?b+" Maximum is best on desktop.":b);return;}auth().then(m=>tx("pass-entropy",`${m.estimatePassphraseEntropy(p).label} password · ${mx?"Maximum (best on desktop)":"Standard"}`)).catch(()=>{});}
+function upEnt(){const p=pi.value,mx=st.kdfProfile===2,b="Slows down automated password guessing.";if(!p){tx("pass-entropy",mx?b+" Best on desktop.":b);return;}auth().then(m=>tx("pass-entropy",`${m.estimatePassphraseEntropy(p).label} password · ${mx?"Maximum (best on desktop)":"Standard"}`)).catch(()=>{});}
 const setKdf=p=>{st.kdfProfile=p===2?2:1;for(const[i,v]of[["kdf-64",1],["kdf-256",2]]){$(i)?.classList.toggle("is-on",st.kdfProfile===v);sa($(i),"checked",st.kdfProfile===v);}upEnt();};
 on("kdf-64","click",()=>setKdf(1));on("kdf-256","click",()=>setKdf(2));
 on("pass-gen","click",()=>flow().then(m=>m.generatePassInput($,()=>{checkCap();upEnt();})));
@@ -55,13 +55,13 @@ tx("size-meter",tot?`${fmt(tot)}${nf?` · ${nf} file${nf>1?"s":""}`:""}`:"");
 st.autoP2p=st.mode!=="offline"&&tot>MAX;
 const p=isP2p(),px=hp?" Password required.":"",a="Anyone with the full link can open it",k=" Keep your original.";
 syncAdv();
-hd("p2p-caption",!p);if(p)tx("p2p-caption",(st.signEnabled?"Direct transfer cannot include this signature. Save offline instead.":(st.autoP2p?"Over 50 MB. ":"")+"Keep this tab open during direct transfer. Signatures unavailable."));
-tx("send-decision",st.mode==="offline"?`Saved locally as .html. Nothing leaves this device.${hp?px:" Keep the unlock code separate."}`:p?`Direct device transfer; encrypted signaling only. Keep this tab open.${px}`:st.mode==="burn"?`${a}. One download attempt.${k}${px}`:`${a} (${BL[st.mode]}, up to 50 downloads).${k}${px}`);
+hd("p2p-caption",!p);if(p)tx("p2p-caption",(st.signEnabled?"Direct transfer does not support signatures. Save offline instead.":(st.autoP2p?"Over 50 MB: switched to direct transfer. ":"")+"Keep this tab open until delivery finishes. No signatures."));
+tx("send-decision",st.mode==="offline"?`Saved on your device as .html. Nothing is uploaded.${hp?px:" Keep the unlock code separate."}`:p?`Streams directly between browsers; encrypted pairing only. Keep this tab open.${px}`:st.mode==="burn"?`${a}. One download attempt.${k}${px}`:`${a} (${BL[st.mode]}, up to 50 downloads).${k}${px}`);
 tx("seam-dest","Encrypted in browser · "+(st.mode==="offline"?"Local .html only":p?"Direct transfer":`Hosted (${st.mode==="burn"?"1 open":BL[st.mode]})`));
 syncLock();hideFb();
 }
 const wipeSend=()=>{st.senderCleanup?.();st.senderCleanup=null;st.files.forEach(f=>{if(f.bytes instanceof Uint8Array)f.bytes.fill(0);f.file=null;});st.files=[];if(st.last){for(const k of["ciphertext","keyBytes","rawPlain"])st.last[k]?.fill(0);st.last=null;}};
-const closeDlgs=()=>{for(const i of["wire-proof-dialog","qr-dialog"])if($(i)?.open)try{$(i).close();}catch{}tx("wire-proof-body","");tx("qr-dialog-svg","");};
+const closeDlgs=()=>{for(const i of["wire-proof-dialog","qr-dialog","about-dialog"])if($(i)?.open)try{$(i).close();}catch{}tx("wire-proof-body","");tx("qr-dialog-svg","");};
 function resetToSend(o={}){
 gen++;try{sealAc?.abort();}catch{}sealAc=null;busy=cs.inert=false;loading=0;
 wipeSend();closeDlgs();closeMenu();setSealed(false);if(location.pathname!=="/"||location.hash||location.search)history.pushState(null,"","/");
@@ -102,9 +102,10 @@ on("pass-toggle","click",()=>{const o=$("pass-row").hidden;hd("pass-row",!o);pt.
 on("pass-input","input",()=>{checkCap();upEnt();});on("pass-input","keydown",e=>{if(e.key==="Enter"&&!e.metaKey&&!e.ctrlKey){e.preventDefault();handleSeal();}});
 on("pass-reveal","click",()=>{const s=pi.type==="password";pi.type=s?"text":"password";pr.textContent=s?"Hide":"Show";});
 const wireDlg=$("wire-proof-dialog");on("wire-proof-close","click",()=>wireDlg.close());wireDlg?.addEventListener("click",e=>{e.target===wireDlg&&wireDlg.close();});wireDlg?.addEventListener("close",()=>{const r=wireDlg._ret;wireDlg._ret=null;r?.focus?.();});
+on("about-btn","click",()=>{loadV();flow().then(m=>m.openAboutDialog($)).catch(()=>{});});
 async function handleSeal(fm=null){
 if(busy||!onPad())return{ok:false,error:"Busy."};
-if(loading){const m="Still preparing files or keys. Try again shortly.";err(m);return{ok:false,error:m};}
+if(loading){const m="Still reading files or keys. Try again in a moment.";err(m);return{ok:false,error:m};}
 loadV();err("");hideFb();const note=noteEl.value;if(!note.trim()&&!st.files.length){const m="Write a note or attach a file first.";err(m);noteEl.focus();return{ok:false,error:m};}
 const g=gen,isStale=()=>g!==gen,pass=pi.value,rm=fm||st.mode,p2p=rm==="p2p"||(!fm&&isP2p());
 sealAc=typeof AbortController==="function"?new AbortController():null;

@@ -270,7 +270,7 @@ export async function verifyDnssecOutOfBand(liveReleaseHash = null, fetchImpl = 
       ms,
       dnsRecord: dnsRec,
       adAll: withRec.every((r) => r.ad),
-      message: `ALERT: Live origin root (${liveReleaseHash.slice(0, 16)}) does NOT match DNS ${host} (${dnsRec.sha256.slice(0, 16)}).`,
+      message: `ALERT: This site's live files (${liveReleaseHash.slice(0, 16)}) do NOT match DNS ${host} (${dnsRec.sha256.slice(0, 16)}). Stop and verify out of band before trusting this page.`,
       resolvers: okRes,
     };
   }
@@ -303,7 +303,7 @@ export async function verifyDnssecOutOfBand(liveReleaseHash = null, fetchImpl = 
     ms,
     dnsRecord: dnsRec,
     adAll: true,
-    message: `DNSSEC verified (AD=true on both resolvers): ${host} matches live release ${dnsRec.sha256.slice(0, 16)} (${dnsRec.release || "current"}).`,
+    message: `DNSSEC verified (AD=true on both Cloudflare and Google): ${host} matches this live build (${dnsRec.sha256.slice(0, 16)} · ${dnsRec.release || "current"}).`,
     resolvers: okRes,
   };
 }
@@ -524,13 +524,13 @@ export async function runFullVerificationInto(btn, tbl, sum, ticks = null, onRoo
     const checkedAt = new Date().toLocaleTimeString();
     if (integ?.ok) {
       sum.className = "honest-note";
-      sum.textContent = `Files: ${integ.matched}/${integ.checked} match manifest (root ${integ.releaseHash.slice(0, 16)}). Local crypto: ${res.checks.length}/${res.checks.length} passed (${res.totalMs} ms). Checked ${checkedAt}. Run Cross-check via DNSSEC for outside authentication.`;
+      sum.textContent = `All ${integ.matched}/${integ.checked} files match the manifest (root ${integ.releaseHash.slice(0, 16)}), and all ${res.checks.length}/${res.checks.length} local crypto tests passed (${res.totalMs} ms, ${checkedAt}). Click Cross-check via DNSSEC to compare against outside DNS records.`;
     } else if (integ && !integ.ok) {
       sum.className = "alert-err";
-      sum.textContent = `Files: ${integ.matched}/${integ.checked} matched; ${integ.mismatches.length} failed. Local crypto: ${res.checks.length}/${res.checks.length} passed (${res.totalMs} ms). Outside DNS comparison is blocked until the file mismatch is resolved.`;
+      sum.textContent = `File check failed: ${integ.mismatches.length} of ${integ.checked} files did not match. Local crypto tests passed (${res.checks.length}/${res.checks.length}, ${res.totalMs} ms). Outside DNS comparison is blocked until the file mismatch is resolved.`;
     } else {
       sum.className = "honest-note";
-      sum.textContent = `Files: not checked (offline or manifest unreachable). Local crypto: ${res.checks.length}/${res.checks.length} passed (${res.totalMs} ms). Checked ${checkedAt}.`;
+      sum.textContent = `Files: not checked (offline or manifest unreachable). Local crypto: ${res.checks.length}/${res.checks.length} passed (${res.totalMs} ms, ${checkedAt}).`;
     }
     sum.hidden = false;
     return integ?.ok ? integ.releaseHash : null;
@@ -626,7 +626,7 @@ export async function mountAgentsConsole(mount) {
   const statusCard = el("dl", { class: "kv verify-status-grid" },
     el("dt", { text: "1. File consistency" }), filesStatus,
     el("dt", { text: "2. Local crypto tests" }), cryptoStatus,
-    el("dt", { text: "3. Outside authentication" }), dnsStatus
+    el("dt", { text: "3. Outside DNSSEC check" }), dnsStatus
   );
 
   const fileErrBox = el("p", { class: "alert-err", role: "alert", hidden: true });
@@ -634,7 +634,7 @@ export async function mountAgentsConsole(mount) {
   const stSummary = el("p", { class: "honest-note", role: "status", hidden: true });
   const dnsNote = el("p", { class: "honest-note", role: "status", hidden: true });
   const detailsBox = el("details", { class: "quiet-details" },
-    el("summary", { text: "Algorithm & timing details" }),
+    el("summary", { text: "Test details & timings" }),
     stTable
   );
 
@@ -705,11 +705,12 @@ export async function mountAgentsConsole(mount) {
   mount.append(
     el("div", { class: "purpose" },
       el("h1", { class: "purpose-title", text: "Verify live code & math" }),
-      el("p", { class: "purpose-sub", text: `Run three independent checks: fresh network SHA-256 verification of all ${LIVE_VERIFY_FILES.length} files (bypassing app caches), 10 local cryptographic tests, and outside DNSSEC lookup of _release.brave.new.` })
+      el("p", { class: "purpose-sub", text: `Don't take our word for it. Run three independent checks: confirm all ${LIVE_VERIFY_FILES.length} live site files match their published SHA-256 fingerprints, run 10 live encryption tests in your browser, and cross-check the release record out of band via DNSSEC.` })
     ),
     statusCard,
     tickStrip,
     el("div", { class: "verify-btns" }, stBtn, dnsBtn),
+    el("p", { class: "caption", text: "Honest limit: checking a page from inside itself cannot defeat a compromised browser or altered server JS. For an independent check, run the terminal command below or use the offline app." }),
     fileErrBox,
     dnsNote,
     stSummary,

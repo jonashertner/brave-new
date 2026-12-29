@@ -739,7 +739,7 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
     const headingEl = el("h2", { class: "disp-h", text: "Direct transfer ready." });
     const summaryEl = el("p", {
       class: "body-muted",
-      text: `${formatBytes(totalBytes)} · File content travels directly (encrypted connection signaling uses the server only to pair) · Keep this tab open until delivery`,
+      text: `${formatBytes(totalBytes)} · Streams directly between browsers (encrypted signaling uses the server only to connect devices). Keep this tab open until delivery finishes.`,
     });
     const copiedBadge = el("span", { class: "pill-verd", hidden: true },
       el("span", { class: "dot-verd", "aria-hidden": "true" }),
@@ -791,8 +791,8 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
     const qrPanel = el("div", { class: "qr-panel", hidden: true },
       qrBox,
       el("div", { class: "stack" },
-        el("strong", { class: "label-sm", text: "Scan with receiver device" }),
-        el("span", { class: "caption", text: "The #p2p key stays strictly in the link and encrypts signaling + stream." })
+        el("strong", { class: "label-sm", text: "Scan on the receiving device" }),
+        el("span", { class: "caption", text: "The #p2p key stays in the link and locks both the pairing signal and file stream." })
       )
     );
     const qrToggle = el("button", {
@@ -845,7 +845,7 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
     }
 
     const bar = makeProgressBar();
-    const progText = el("span", { class: "caption mono", text: "Link expires in 10 min · Encrypted signaling ready" });
+    const progText = el("span", { class: "caption mono", text: "Link expires in 10 min · Waiting for receiver to open link" });
     const progBox = el("div", { class: "p2p-progress" }, progText, bar.el);
     const firewallBox = el("div", { class: "alert-soft", hidden: true },
       el("span", { text: FIREWALL_FALLBACK_MSG }),
@@ -1033,7 +1033,7 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
         disableSharing();
         bar.setPercent(100);
         headingEl.textContent = "Delivered directly.";
-        summaryEl.textContent = `${formatBytes(totalBytes)} sent directly and confirmed by the receiver. File content did not pass through our servers (encrypted connection signaling used the server only to pair).`;
+        summaryEl.textContent = `${formatBytes(totalBytes)} streamed directly and confirmed by the receiver. File bytes never touched our servers (encrypted signaling was used only to pair devices).`;
         statusPill.className = "pill-verd";
         statusPill.textContent = "Verified & complete";
         progText.textContent = `100% · ${formatBytes(totalBytes)} delivered device-to-device`;
@@ -1281,7 +1281,7 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop, options = {}) {
     stampSlot.innerHTML = renderSealSvg(roomSha, { tone: "jade" });
     const totalBytes = Number(offerObj.totalBytes) || 0;
     const fileCount = Number(offerObj.fileCount) || 0;
-    const desc = `${formatBytes(totalBytes)}${fileCount ? ` · ${fileCount} file${fileCount > 1 ? "s" : ""}` : ""}${offerObj.hasPass ? " · Passphrase protected" : ""} · File content streams directly from the sender after encrypted server signaling.`;
+    const desc = `${formatBytes(totalBytes)}${fileCount ? ` · ${fileCount} file${fileCount > 1 ? "s" : ""}` : ""}${offerObj.hasPass ? " · Password required" : ""} · Streams directly from the sender's browser after encrypted server signaling. WebRTC exposes IP addresses between peers.`;
 
     const errLine = el("p", { class: "alert-err", role: "alert", hidden: true });
     const bar = makeProgressBar();
@@ -1336,7 +1336,7 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop, options = {}) {
       connectBtn.disabled = true;
       connectBtn.textContent = "Connecting directly...";
       progBox.hidden = false;
-      progText.textContent = "Encrypting WebRTC handshake locally...";
+      progText.textContent = "Encrypting pairing answer locally...";
 
       try {
         pc = new RTCPeerConnection(ICE_CONFIG);
@@ -1404,7 +1404,7 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop, options = {}) {
           passBox.hidden = true;
           errLine.hidden = true;
           tStart = performance.now();
-          progText.textContent = "Key verified · Receiving encrypted transfer...";
+          progText.textContent = "Key verified · Receiving encrypted stream...";
           dc.send(wrapControl(CTRL_READY));
         };
 
@@ -1442,7 +1442,7 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop, options = {}) {
                 const info = parseStreamHeaderInfo(body);
                 const hdrCopy = new Uint8Array(body);
                 if (info.hasPassphrase) {
-                  progText.textContent = "Connected · Enter the password to begin";
+                  progText.textContent = "Connected · Enter the password to start receiving";
                   passBox.hidden = false;
                   passIn.focus();
                   const attemptUnlock = async () => {
@@ -1577,7 +1577,7 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop, options = {}) {
         if (postRes.status === 409) throw new Error("Another device already claimed this P2P link.");
         if (!postRes.ok) throw new Error(`Could not send encrypted answer (${postRes.status})`);
 
-        progText.textContent = "Encrypted answer sent · Opening peer-to-peer channel...";
+        progText.textContent = "Pairing answer sent · Opening direct channel...";
         connectBtn.hidden = true;
         recvIceTimer = setTimeout(triggerRecvFirewall, P2P_ICE_TIMEOUT_MS);
       } catch (e) {
@@ -1671,7 +1671,7 @@ function renderP2pReceived(mount, { note, files, sha256Hex: digestHex, cmt4Hex, 
         el("div", { class: "seal-pills" },
           el("span", { class: "pill-verd" },
             el("span", { class: "dot-verd", "aria-hidden": "true" }),
-            el("span", { text: "Received directly · Verified intact · File content bypassed our servers (encrypted signaling only)" })
+            el("span", { text: "Verified intact · Streamed directly (encrypted signaling only)" })
           ),
           el("span", { class: "pill-code mono", text: formatSealCode(digestHex) })
         )
@@ -1679,7 +1679,7 @@ function renderP2pReceived(mount, { note, files, sha256Hex: digestHex, cmt4Hex, 
     ),
     content,
     el("details", { class: "quiet-details" },
-      el("summary", { text: "Stream verification digest" }),
+      el("summary", { text: "Verify stream fingerprint" }),
       el("div", { class: "fp-box", text: `SHA-256: ${digestHex}\nCMT-4:   ${cmt4Hex}` })
     ),
     el("div", { class: "sealed-foot" },

@@ -212,6 +212,16 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
     $("theme-btn").setAttribute("aria-label", dark ? "Switch to light room" : "Switch to dark room");
   });
 
+  const aboutDlg = $("about-dialog");
+  $("about-btn")?.addEventListener("click", () => {
+    if (!aboutDlg) return;
+    aboutDlg._ret = document.activeElement instanceof HTMLElement ? document.activeElement : $("about-btn");
+    if (!aboutDlg.open) aboutDlg.showModal();
+  });
+  $("about-close")?.addEventListener("click", () => aboutDlg?.close());
+  aboutDlg?.addEventListener("click", (e) => { if (e.target === aboutDlg) aboutDlg.close(); });
+  aboutDlg?.addEventListener("close", () => { const r = aboutDlg._ret; aboutDlg._ret = null; r?.focus?.(); });
+
   // TAB 1: LOCK OFFLINE FILE (BNE2 Flag 0x08 Dual-Cipher Default)
   const lockFiles = [];
   let lastSealedCode = "";
@@ -290,7 +300,7 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
         $("lock-code").value = fn;
         $("lock-copy-btn").hidden = true;
         $("lock-qr-panel").hidden = true;
-        $("lock-msg").textContent = "Saved with your password. Nothing left your device.";
+        $("lock-msg").textContent = "Locked with your password. Nothing left this device. Confirm the file saved before deleting your original.";
       } else {
         const code = BNE2.encodeUnlockCode(sealed.keyBytes);
         sealed.keyBytes.fill(0);
@@ -299,7 +309,7 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
         $("lock-copy-btn").hidden = false;
         $("lock-qr").innerHTML = QR.renderQrSvg(code);
         $("lock-qr-panel").hidden = false;
-        $("lock-msg").textContent = "Save this unlock code separately. The file cannot open without it.";
+        $("lock-msg").textContent = "Keep this unlock code separate from the .html file. Confirm the download saved before deleting your original.";
       }
     } catch (e) {
       err.textContent = e.message || "Could not lock file."; err.hidden = false;
@@ -876,7 +886,7 @@ const html = `<!doctype html>
 <section id="pane-lock" class="room-col" data-brave-view-panel="seal">
 <div id="lock-hero" class="hero-copy">
 <h1 class="hero-title">Private by math.<br>Completely offline.</h1>
-<p class="hero-sub">Zero network access. Save a self-contained .html file that opens in any browser for 20+ years.</p>
+<p class="hero-sub">Zero network access. Seals your note or files into a self-contained .html file that opens offline in any modern browser.</p>
 </div>
 <div id="lock-composer" class="paper-card composer-plate">
 <div class="chamber">
@@ -885,7 +895,7 @@ const html = `<!doctype html>
 <div id="lock-chips" class="chips" hidden></div>
 <div class="drop-strip">
 <input type="file" id="lock-picker" class="sr-only" multiple>
-<button type="button" id="lock-attach-btn" class="drop-btn" data-brave-action="attach"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M11 4.4 6 9.3a1.7 1.7 0 0 0 2.4 2.4l5.2-5.3a3 3 0 0 0-4.2-4.2L3.8 7.8a4.3 4.3 0 0 0 6.1 6.1l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><span>Attach any file (unlimited offline)</span></button>
+<button type="button" id="lock-attach-btn" class="drop-btn" data-brave-action="attach"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M11 4.4 6 9.3a1.7 1.7 0 0 0 2.4 2.4l5.2-5.3a3 3 0 0 0-4.2-4.2L3.8 7.8a4.3 4.3 0 0 0 6.1 6.1l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><span>Attach files (stays on this device)</span></button>
 <span class="size-meter mono">0 B NETWORK</span>
 </div>
 <div class="drawer-band">
@@ -900,15 +910,15 @@ const html = `<!doctype html>
 <div class="action-row">
 <button type="button" id="lock-seal-btn" class="btn-primary" data-brave-action="seal-offline">Save offline .html</button>
 </div>
-<button type="button" id="offline-seam-btn" class="plate-seam" data-brave-action="open-selftest"><span>Maximum privacy · Zero network</span><span class="seam-link">Run self-test →</span></button>
+<button type="button" id="offline-seam-btn" class="plate-seam" data-brave-action="open-selftest"><span>Encrypted locally · Zero network</span><span class="seam-link">Run self-test →</span></button>
 </div>
 <p id="lock-err" class="alert-err" role="alert" hidden></p>
 <div id="lock-out" class="paper-card sealed-card" hidden data-brave-output="sealed">
 <div class="seal-top">
 <div class="seal-lead">
-<div id="lock-stamp" class="seal-slot" title="Unique visual seal derived from this drop's math. It changes for every drop and opens when read."></div>
+<div id="lock-stamp" class="seal-slot" title="Unique visual seal derived from this drop's encrypted fingerprint. Changes for every drop and opens when read."></div>
 <div class="seal-copy">
-<h2 class="disp-h">Offline file saved.</h2>
+<h2 class="disp-h">Offline file download started.</h2>
 <p id="lock-msg" class="body-muted"></p>
 <div class="seal-pills"><span id="lock-seal-code" class="pill-code mono" title="Short fingerprint code matching this drop's visual seal."></span></div>
 </div>
@@ -920,7 +930,7 @@ const html = `<!doctype html>
 </div>
 <div id="lock-qr-panel" class="qr-panel" hidden>
 <div id="lock-qr" class="qr-box"></div>
-<div class="stack"><strong class="label-sm">Scan unlock code</strong><span class="caption">Stored strictly on your screen, never inside the file.</span></div>
+<div class="stack"><strong class="label-sm">Scan unlock code</strong><span class="caption">Shown only on this screen, never stored inside the .html file.</span></div>
 </div>
 <div class="sealed-foot">
 <span class="caption">0 bytes sent over any network</span>
@@ -935,7 +945,7 @@ const html = `<!doctype html>
 <section id="pane-open" class="room-col" hidden data-brave-view-panel="open">
 <div class="paper-card pad-card">
 <h1 class="disp-h">Open or inspect an offline file</h1>
-<p class="body-muted">Drop or choose any saved brave.new .html or .pivault file to inspect its visual seal and math without unlocking, then unlock locally.</p>
+<p class="body-muted">Drop or choose any saved brave.new .html, .bne2, or .pivault file to inspect its seal and encryption first, then unlock locally.</p>
 <div id="open-drop-zone" class="open-drop-zone">
 <div class="row">
 <input type="file" id="open-file-in" accept=".html,.pivault,.bne2,text/html,application/octet-stream" class="sr-only">
@@ -956,7 +966,7 @@ const html = `<!doctype html>
 <section id="pane-pq" class="room-col" hidden data-brave-view-panel="receive">
 <div class="paper-card pad-card">
 <h1 class="disp-h">Offline receiving keys</h1>
-<p class="body-muted">Create private post-quantum receiving keys completely offline. Maximum 5-family post-quantum protection is on automatically.</p>
+<p class="body-muted">Create five-layer post-quantum keys completely offline. Share your public key (.pub) so others can seal .pivault files that only your private key (.sec or recovery sheet) can open.</p>
 <div class="sub-tabs" role="tablist" aria-label="Offline receiving options">
 <button type="button" id="pq-tab-create" class="sub-tab is-on" role="tab" aria-selected="true">Create keys</button>
 <button type="button" id="pq-tab-seal" class="sub-tab" role="tab" aria-selected="false">Seal to key</button>
@@ -1007,7 +1017,7 @@ const html = `<!doctype html>
 <section id="pane-split" class="room-col" hidden data-brave-view-panel="split">
 <div class="paper-card pad-card">
 <h1 class="disp-h">Split &amp; combine keys offline</h1>
-<p class="body-muted">Divide any unlock code, password, or short secret across separate people or safes, and print crisp carbon-ink recovery cards.</p>
+<p class="body-muted">Split any unlock code, password, or short secret across separate people or safes, and print crisp black-and-white paper recovery cards.</p>
 <div class="sub-tabs" role="tablist" aria-label="Split or combine">
 <button type="button" id="split-tab-split" class="sub-tab is-on" role="tab" aria-selected="true">Split a key</button>
 <button type="button" id="split-tab-combine" class="sub-tab" role="tab" aria-selected="false">Combine pieces</button>
@@ -1042,18 +1052,30 @@ const html = `<!doctype html>
 
 <section id="pane-verify" class="room-col" hidden data-brave-view-panel="selftest">
 <div class="paper-card pad-card">
-<h1 class="disp-h">Offline cryptographic self-test</h1>
-<p class="body-muted">Run a full local verification of dual-cipher BNE2, Argon2id, Shamir &amp; 2-of-2 OTP splitting, botanical SVG seals, and 5-Family Sovereign post-quantum math with zero network calls.</p>
+<h1 class="disp-h">Offline math self-test</h1>
+<p class="body-muted">Verify dual-cipher encryption, Argon2id password locking, Shamir and 2-of-2 key splitting, visual seals, and 5-family post-quantum encryption locally with zero network calls.</p>
 <button type="button" id="local-selftest-btn" class="btn-primary btn-sm" data-brave-action="run-selftest">Run offline self-test</button>
 <pre id="local-selftest-out" class="code-block" hidden data-brave-output="selftest"></pre>
 </div>
 </section>
 </main>
 <footer class="foot"><div class="foot-inner">
-<p class="foot-by">Made with <svg class="heart" viewBox="0 0 16 16" width="12" height="12" aria-label="love"><path d="M8 13.4 2.7 8.4a3.3 3.3 0 0 1 4.7-4.6L8 4.4l.6-.6a3.3 3.3 0 0 1 4.7 4.6Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg> by Jonas Hertner</p>
-<p class="foot-links-row"><span>Offline edition · Zero network · v1.0.0</span></p>
+<button type="button" id="about-btn" class="foot-by foot-btn" aria-haspopup="dialog" aria-controls="about-dialog">About brave.new</button>
+<p class="foot-links-row"><span>Offline edition · Zero network · v1.0.1</span></p>
 </div></footer>
 </div>
+<dialog id="about-dialog" class="modal modal-about" aria-labelledby="about-title"><div class="modal-head"><h2 id="about-title" class="modal-title">About brave.new</h2><button type="button" id="about-close" class="icon-btn" aria-label="Close">×</button></div><div id="about-body" class="modal-body">
+<p class="about-lead">brave.new is a simple way to hand someone a private note or file, like passing a sealed envelope across a table. This standalone offline edition runs completely inside your browser with zero network access (connect-src 'none').</p>
+<section class="about-sec"><h3 class="about-h">Why it exists</h3><p class="about-p">Everyday private things (passwords, legal papers, tax records, medical files, family documents) should not sit unencrypted forever in email threads, chat logs, or corporate clouds. Protecting them should not require accounts, installs, or trusting a server operator. Strong, future-proof privacy should feel effortless.</p></section>
+<section class="about-sec"><h3 class="about-h">Where your files are stored</h3><div class="about-list">
+<div class="about-item"><strong>1. This offline edition (.html / .pivault)</strong><p>Stored nowhere online. Everything encrypts and saves straight onto your own device with zero network traffic.</p></div>
+<div class="about-item"><strong>2. Hosted links on brave.new (Send)</strong><p>Your browser encrypts first and stores only unreadable bytes temporarily on Cloudflare's edge storage (R2 and Durable Objects), with no account, no filename, and no unlock key (the key stays strictly after <code>#</code> in your link). By default, the server deletes the file after the first download, on expiry, or when withdrawn. Cloudflare still briefly sees your IP address, padded size bucket, and open time.</p></div>
+<div class="about-item"><strong>3. Direct device-to-device (P2P)</strong><p>Streamed directly between browsers over an encrypted WebRTC tunnel; the server only hands off the brief pairing signal. WebRTC exposes IP addresses to the connected peer and STUN server.</p></div>
+<div class="about-item"><strong>4. Receiving address (/to/)</strong><p>Senders lock files specifically to your public keys onto a temporary Cloudflare inbox; only your saved private key (<code>.sec</code> or recovery sheet) or one-time keys backup (<code>.json</code>) can unlock them.</p></div>
+</div></section>
+<section class="about-sec"><h3 class="about-h">You do not have to take our word for it</h3><p class="about-p">brave.new is free and open source under the MIT license, with zero accounts or tracking. Open the Self-test tab here to verify the encryption math offline, or use the Verify tab on brave.new to check live file hashes and DNSSEC.</p></section>
+<div class="about-foot"><span>Made by Jonas Hertner (jhertner.com)</span><span>MIT open source · Offline edition</span></div>
+</div></dialog>
 <div id="print-recovery-sheet" aria-hidden="true"></div>
 <script>${fullScript}</script>
 </body>

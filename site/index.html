@@ -21,7 +21,7 @@
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="/styles.css" integrity="sha256-ZykX++qPoFpfOfAzoA6vyB2juB7nE+pk6Ptykh/8Mf4=">
+<link rel="stylesheet" href="/styles.css" integrity="sha256-9ZlykTtfRj1PJTxIvBcRKuIehySMPCQzRQ10/8+0ZwY=">
 </head>
 <body>
 <a href="#note-input" class="skip-link">Skip to composer</a>
@@ -52,7 +52,7 @@
 <section id="view-send" class="room-col" data-brave-view-panel="seal">
 <div id="hero-copy" class="hero-copy">
 <h1 class="hero-title">Private by math.<br>Send a private note or file.</h1>
-<p class="hero-sub">Seal any file or note inside your browser. Standard links include the unlock key, so keep a copy until delivery is confirmed.</p>
+<p class="hero-sub">Seal any file or note inside your browser. Only unreadable bytes leave your device; the unlock key stays in your link.</p>
 </div>
 <div id="composer-state" class="paper-card composer-plate">
 <div id="scratchpad" class="chamber">
@@ -74,17 +74,17 @@
 <button type="button" id="pass-clear" class="quiet-btn" hidden>Remove</button>
 </div>
 <div class="pass-meta">
-<span id="pass-entropy" class="caption" title="Slows down password guessing even on supercomputers. Maximum is best on desktop.">Slows down password guessing even on supercomputers.</span>
+<span id="pass-entropy" class="caption">Slows down automated password guessing.</span>
 <div class="kdf-seg" role="radiogroup" aria-label="Password protection strength">
 <button type="button" id="kdf-64" class="kdf-btn is-on" aria-checked="true" role="radio" data-kdf-profile="1">Standard</button>
-<button type="button" id="kdf-256" class="kdf-btn" aria-checked="false" role="radio" data-kdf-profile="2" title="Maximum is best on desktop.">Maximum</button>
+<button type="button" id="kdf-256" class="kdf-btn" aria-checked="false" role="radio" data-kdf-profile="2" title="Stronger lock; takes a few seconds, best on desktop.">Maximum</button>
 </div>
 </div>
 </div>
 <div id="adv-row" class="drawer-band adv-bar" hidden>
-<label class="chk-opt"><input type="checkbox" id="sign-toggle"><span class="chk-copy"><span class="chk-title">Prove it came from me</span><span class="chk-desc">Sign the file or note. Compare the signature words with the recipient on a separate channel.</span></span></label>
+<label class="chk-opt"><input type="checkbox" id="sign-toggle"><span class="chk-copy"><span class="chk-title">Prove it came from me</span><span class="chk-desc">Signs your drop so the recipient can confirm it came from you by comparing 6 words on another channel.</span></span></label>
 <div id="sign-info" class="sign-info" hidden><span id="sign-words" class="caption mono"></span><button type="button" id="sign-rotate" class="quiet-btn">New key</button></div>
-<label class="chk-opt"><input type="checkbox" id="p2p-toggle"><span class="chk-copy"><span class="chk-title">Send directly device-to-device</span><span class="chk-desc">The server connects the devices. File bytes travel directly. Not compatible with sender signatures.</span></span></label>
+<label class="chk-opt"><input type="checkbox" id="p2p-toggle"><span class="chk-copy"><span class="chk-title">Send directly device-to-device</span><span class="chk-desc">Streams straight between browsers (no 50 MB cap). Server only pairs devices; exposes peer IPs. No signatures.</span></span></label>
 </div>
 </div>
 <p id="p2p-caption" class="p2p-whisper" role="status" hidden></p>
@@ -115,17 +115,18 @@
 <div id="sealed-state" class="paper-card sealed-card" hidden data-brave-output="sealed"></div>
 </section>
 <section id="view-open" class="room-col" hidden data-brave-view-panel="open"><div id="open-mount" class="paper-card pad-card"><p class="body-muted">Checking drop...</p></div></section>
-<section id="view-receive" class="room-col" hidden data-brave-view-panel="receive"><div id="receive-mount" class="paper-card pad-card"><p class="body-muted">Loading receiving hub...</p></div></section>
+<section id="view-receive" class="room-col" hidden data-brave-view-panel="receive"><div id="receive-mount" class="paper-card pad-card"><p class="body-muted">Loading receive view...</p></div></section>
 <section id="view-verify" class="room-col" hidden data-brave-view-panel="agents"><div id="verify-mount" class="paper-card pad-card"><p class="body-muted">Loading verifier...</p></div></section>
-<section id="view-method" class="room-method" hidden data-brave-view-panel="method"><div id="method-mount" class="paper-card method-card"><p class="body-muted">Loading architecture...</p></div></section>
+<section id="view-method" class="room-method" hidden data-brave-view-panel="method"><div id="method-mount" class="paper-card method-card"><p class="body-muted">Loading method...</p></div></section>
 </main>
 <footer class="foot"><div class="foot-inner">
-<p class="foot-by">Made with <svg class="heart" viewBox="0 0 16 16" width="12" height="12" aria-label="love"><path d="M8 13.4 2.7 8.4a3.3 3.3 0 0 1 4.7-4.6L8 4.4l.6-.6a3.3 3.3 0 0 1 4.7 4.6Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg> by <a href="https://jhertner.com" target="_blank" rel="noopener">Jonas Hertner</a></p>
+<button type="button" id="about-btn" class="foot-by foot-btn" aria-haspopup="dialog" aria-controls="about-dialog">About brave.new</button>
 <p class="foot-links-row"><a href="https://github.com/jonashertner/brave-new" target="_blank" rel="noopener">Open source</a><span aria-hidden="true">·</span><a href="/brave-new-local.html" download="brave-new-local.html">Offline app</a><span aria-hidden="true">·</span><a href="/proofs">Specs &amp; Proofs</a></p>
 </div></footer>
 </div>
-<dialog id="wire-proof-dialog" class="modal" aria-labelledby="wire-proof-title"><div class="modal-head"><h2 id="wire-proof-title" class="modal-title">Wire proof &amp; entropy</h2><button type="button" id="wire-proof-close" class="icon-btn" aria-label="Close">×</button></div><div id="wire-proof-body" class="modal-body"></div></dialog>
+<dialog id="wire-proof-dialog" class="modal" aria-labelledby="wire-proof-title"><div class="modal-head"><h2 id="wire-proof-title" class="modal-title">Encryption &amp; wire proof</h2><button type="button" id="wire-proof-close" class="icon-btn" aria-label="Close">×</button></div><div id="wire-proof-body" class="modal-body"></div></dialog>
 <dialog id="qr-dialog" class="modal modal-qr" aria-label="Enlarged QR"><div class="modal-head"><span id="qr-dialog-code" class="caption mono">Scan with phone</span><button type="button" id="qr-dialog-close" class="icon-btn" aria-label="Close">×</button></div><div class="modal-body"><div id="qr-dialog-svg" class="qr-dialog-svg"></div></div></dialog>
-<script type="module" src="/app.js" integrity="sha256-pcRqTeBkiq41gIPS9eUORzEfxJIuqTzovEx2Ba2Xz4A="></script>
+<dialog id="about-dialog" class="modal modal-about" aria-labelledby="about-title"><div class="modal-head"><h2 id="about-title" class="modal-title">About brave.new</h2><button type="button" id="about-close" class="icon-btn" aria-label="Close">×</button></div><div id="about-body" class="modal-body"></div></dialog>
+<script type="module" src="/app.js" integrity="sha256-yUN6CpoKKX+YpFHa+8lCnPeiySYsQlmT5IYZ0Mf7yVg="></script>
 </body>
 </html>

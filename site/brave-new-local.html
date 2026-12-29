@@ -68,7 +68,7 @@ button,input,textarea,select{font-family:inherit;color:inherit}button,a{-webkit-
 .plate-seam:hover{color:var(--ink);background:var(--surface-strong)}.seam-link{color:var(--ink);font-weight:500;white-space:nowrap}
 .foot{position:fixed;left:0;right:0;bottom:0;z-index:2;height:40px;display:flex;align-items:center;padding:0 clamp(20px,4.5vw,52px);pointer-events:none}
 .foot-inner{width:min(1280px,100%);margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:11.5px;color:var(--ink);opacity:.78;text-shadow:var(--foot-glow)}
-.foot-by,.foot-links-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}.foot-by{gap:5px}.heart{display:inline-block;vertical-align:-2px;color:var(--ink-2)}
+.foot-by,.foot-links-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}.foot-by{gap:5px}.foot-btn{border:0;background:0;padding:0;font:inherit;pointer-events:auto}
 .foot a{pointer-events:auto;color:var(--ink-2);text-decoration:none;transition:color .18s}.foot a:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 @media(max-width:860px){.paper-card{background:var(--surface-strong)}}
 @media(max-width:768px){.util-tab{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:0 6px}.theme-btn{width:44px;height:44px}.seg-btn{height:44px}.action-row .btn-primary,.btn-offline{height:46px}}
@@ -294,11 +294,25 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
 .quiet-details summary{font-size:12px;font-weight:500;color:var(--ink-2);cursor:pointer}
 .quiet-details summary:hover{color:var(--ink)}
 .auditor-content{margin-top:9px;display:flex;flex-direction:column;gap:9px;font-size:12.5px;color:var(--ink-2)}
-.modal{padding:0;border:1px solid var(--card-border);border-radius:14px;background:var(--surface-strong);color:var(--ink);box-shadow:var(--shadow);width:min(560px,92vw);max-height:85vh;overflow:auto;backdrop-filter:blur(16px)}
+.modal{padding:0;border:1px solid var(--card-border);border-radius:14px;background:var(--surface-strong);color:var(--ink);box-shadow:var(--shadow);width:min(560px,92vw);max-height:85vh;max-height:85dvh;overflow:auto;overscroll-behavior:contain;backdrop-filter:blur(16px)}
+.modal-about{width:min(680px,92vw);max-height:min(92vh,840px);max-height:min(92dvh,840px)}
+.modal-about .modal-head{padding:11px 18px 9px}
+.modal-about .modal-body{gap:9px;padding:11px 18px 13px}
 .modal-qr{width:min(330px,90vw)}
 .modal::backdrop{background:rgba(7,7,7,.62)}
 .modal-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 18px 12px;background:var(--surface-strong);border-bottom:1px solid var(--line)}
 .modal-body{display:flex;flex-direction:column;gap:14px;padding:15px 18px 18px}
+.about-lead{font-size:13.5px;line-height:1.48;color:var(--ink)}
+.about-sec{display:flex;flex-direction:column;gap:4px;padding-top:8px;border-top:1px solid var(--line)}
+.about-h{font:500 10.5px/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--verd)}
+.about-p{font-size:12.5px;line-height:1.48;color:var(--ink-2)}
+.about-list{display:flex;flex-direction:column;gap:6px}
+.about-item{padding:7px 11px;border-radius:9px;background:var(--surface-well);border:1px solid var(--line);display:flex;flex-direction:column;gap:2px}
+.about-item strong{font-size:12.5px;font-weight:500;color:var(--ink)}
+.about-item p{font-size:12px;line-height:1.45;color:var(--ink-2)}
+.about-item code,.about-p code{font-family:var(--mono);font-size:11px;padding:1px 4px;border-radius:4px;background:var(--surface-strong);border:1px solid var(--line);color:var(--ink)}
+.about-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:8px;border-top:1px solid var(--line);font-size:12px;color:var(--ink-2)}
+.about-foot-links{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
 .icon-btn{width:30px;height:30px;border-radius:8px;border:1px solid var(--line-s);background:transparent;color:var(--ink);display:grid;place-items:center;font-size:16px;line-height:1}
 .icon-btn:hover{border-color:var(--ink)}
 .qr-dialog-svg{background:#FFFFFF;padding:14px;border-radius:10px;border:1px solid var(--line)}
@@ -321,7 +335,8 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
 .foot{bottom:8px;height:auto;padding:4px clamp(20px,4.5vw,52px)}
 .foot-inner{opacity:1;text-shadow:none;color:var(--ink)}
 .foot-by,.foot-links-row{padding:5px 13px;border-radius:999px;background:var(--surface);border:1px solid var(--card-border);box-shadow:var(--spec),0 4px 14px rgba(0,0,0,.05);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);pointer-events:auto;line-height:1.35}
-.foot .heart{color:var(--ink);opacity:.82}
+.foot-btn{font:500 11.5px/1.35 var(--sans);color:var(--ink);opacity:.92;transition:background-color .18s ease,border-color .18s ease,opacity .18s ease}
+.foot-btn:hover{opacity:1;border-color:var(--line-s);background:var(--surface-strong)}
 .foot a{color:var(--ink);opacity:.88;font-weight:500}
 .foot a:hover{opacity:1}
 @media(max-width:768px){
@@ -347,6 +362,9 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
   .seg-capsule{position:relative;left:auto;bottom:auto;transform:none;box-shadow:var(--spec),0 8px 24px rgba(0,0,0,.08);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
   .foot{position:static;bottom:auto;padding:12px 0 6px}
   .foot-by,.foot-links-row{max-width:100%;font-size:11.5px}
+  .modal,.modal-about{width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 32px)}
+  .modal-head{padding:13px 15px 11px}
+  .modal-body{padding:13px 15px 16px;gap:12px}
   .pad-card,.sealed-card{padding:18px}
   .decision-bar{padding:0 14px 8px}
   .input,.mono-field,.pass-field{font-size:16px}
@@ -401,12 +419,12 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
 }
 @media(prefers-contrast:more){
   .brand,.top-right,.foot-by,.foot-links-row{border-width:1.5px;border-color:var(--ink);backdrop-filter:none;-webkit-backdrop-filter:none}
-  .copy-bar,.tool-slot,.panel-card,.safety-box,.qr-panel,.two-ch-box,.share-item,.modal{border-width:1.5px;border-color:var(--ink)}
+  .copy-bar,.tool-slot,.panel-card,.safety-box,.qr-panel,.two-ch-box,.share-item,.modal,.about-item{border-width:1.5px;border-color:var(--ink)}
   .copy-inline-btn.is-primary{border:1.5px solid var(--ink)}
 }
 @media(forced-colors:active){
   .brand,.top-right,.foot-by,.foot-links-row{border:1.5px solid ButtonText}
-  .copy-bar,.tool-slot,.panel-card,.safety-box,.qr-panel,.two-ch-box,.share-item,.modal{border:1.5px solid ButtonText}
+  .copy-bar,.tool-slot,.panel-card,.safety-box,.qr-panel,.two-ch-box,.share-item,.modal,.about-item{border:1.5px solid ButtonText}
 }
 @media print{
   .stage-backdrop,.topbar,.foot,.seg-capsule,.mobile-dock,.skip-link,.ctrl-rail,.action-row,.plate-seam,.tool-grid,.clip-row,.sealed-foot,.copy-inline-btn,.copy-icon-btn,.quiet-btn,.link-btn,.sub-tabs,.btn-primary,.btn-outline,.btn-burn,.btn-burn-soft{display:none!important}
@@ -474,7 +492,7 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
 <section id="pane-lock" class="room-col" data-brave-view-panel="seal">
 <div id="lock-hero" class="hero-copy">
 <h1 class="hero-title">Private by math.<br>Completely offline.</h1>
-<p class="hero-sub">Zero network access. Save a self-contained .html file that opens in any browser for 20+ years.</p>
+<p class="hero-sub">Zero network access. Seals your note or files into a self-contained .html file that opens offline in any modern browser.</p>
 </div>
 <div id="lock-composer" class="paper-card composer-plate">
 <div class="chamber">
@@ -483,7 +501,7 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
 <div id="lock-chips" class="chips" hidden></div>
 <div class="drop-strip">
 <input type="file" id="lock-picker" class="sr-only" multiple>
-<button type="button" id="lock-attach-btn" class="drop-btn" data-brave-action="attach"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M11 4.4 6 9.3a1.7 1.7 0 0 0 2.4 2.4l5.2-5.3a3 3 0 0 0-4.2-4.2L3.8 7.8a4.3 4.3 0 0 0 6.1 6.1l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><span>Attach any file (unlimited offline)</span></button>
+<button type="button" id="lock-attach-btn" class="drop-btn" data-brave-action="attach"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M11 4.4 6 9.3a1.7 1.7 0 0 0 2.4 2.4l5.2-5.3a3 3 0 0 0-4.2-4.2L3.8 7.8a4.3 4.3 0 0 0 6.1 6.1l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><span>Attach files (stays on this device)</span></button>
 <span class="size-meter mono">0 B NETWORK</span>
 </div>
 <div class="drawer-band">
@@ -498,15 +516,15 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
 <div class="action-row">
 <button type="button" id="lock-seal-btn" class="btn-primary" data-brave-action="seal-offline">Save offline .html</button>
 </div>
-<button type="button" id="offline-seam-btn" class="plate-seam" data-brave-action="open-selftest"><span>Maximum privacy · Zero network</span><span class="seam-link">Run self-test →</span></button>
+<button type="button" id="offline-seam-btn" class="plate-seam" data-brave-action="open-selftest"><span>Encrypted locally · Zero network</span><span class="seam-link">Run self-test →</span></button>
 </div>
 <p id="lock-err" class="alert-err" role="alert" hidden></p>
 <div id="lock-out" class="paper-card sealed-card" hidden data-brave-output="sealed">
 <div class="seal-top">
 <div class="seal-lead">
-<div id="lock-stamp" class="seal-slot" title="Unique visual seal derived from this drop's math. It changes for every drop and opens when read."></div>
+<div id="lock-stamp" class="seal-slot" title="Unique visual seal derived from this drop's encrypted fingerprint. Changes for every drop and opens when read."></div>
 <div class="seal-copy">
-<h2 class="disp-h">Offline file saved.</h2>
+<h2 class="disp-h">Offline file download started.</h2>
 <p id="lock-msg" class="body-muted"></p>
 <div class="seal-pills"><span id="lock-seal-code" class="pill-code mono" title="Short fingerprint code matching this drop's visual seal."></span></div>
 </div>
@@ -518,7 +536,7 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
 </div>
 <div id="lock-qr-panel" class="qr-panel" hidden>
 <div id="lock-qr" class="qr-box"></div>
-<div class="stack"><strong class="label-sm">Scan unlock code</strong><span class="caption">Stored strictly on your screen, never inside the file.</span></div>
+<div class="stack"><strong class="label-sm">Scan unlock code</strong><span class="caption">Shown only on this screen, never stored inside the .html file.</span></div>
 </div>
 <div class="sealed-foot">
 <span class="caption">0 bytes sent over any network</span>
@@ -533,7 +551,7 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
 <section id="pane-open" class="room-col" hidden data-brave-view-panel="open">
 <div class="paper-card pad-card">
 <h1 class="disp-h">Open or inspect an offline file</h1>
-<p class="body-muted">Drop or choose any saved brave.new .html or .pivault file to inspect its visual seal and math without unlocking, then unlock locally.</p>
+<p class="body-muted">Drop or choose any saved brave.new .html, .bne2, or .pivault file to inspect its seal and encryption first, then unlock locally.</p>
 <div id="open-drop-zone" class="open-drop-zone">
 <div class="row">
 <input type="file" id="open-file-in" accept=".html,.pivault,.bne2,text/html,application/octet-stream" class="sr-only">
@@ -554,7 +572,7 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
 <section id="pane-pq" class="room-col" hidden data-brave-view-panel="receive">
 <div class="paper-card pad-card">
 <h1 class="disp-h">Offline receiving keys</h1>
-<p class="body-muted">Create private post-quantum receiving keys completely offline. Maximum 5-family post-quantum protection is on automatically.</p>
+<p class="body-muted">Create five-layer post-quantum keys completely offline. Share your public key (.pub) so others can seal .pivault files that only your private key (.sec or recovery sheet) can open.</p>
 <div class="sub-tabs" role="tablist" aria-label="Offline receiving options">
 <button type="button" id="pq-tab-create" class="sub-tab is-on" role="tab" aria-selected="true">Create keys</button>
 <button type="button" id="pq-tab-seal" class="sub-tab" role="tab" aria-selected="false">Seal to key</button>
@@ -605,7 +623,7 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
 <section id="pane-split" class="room-col" hidden data-brave-view-panel="split">
 <div class="paper-card pad-card">
 <h1 class="disp-h">Split &amp; combine keys offline</h1>
-<p class="body-muted">Divide any unlock code, password, or short secret across separate people or safes, and print crisp carbon-ink recovery cards.</p>
+<p class="body-muted">Split any unlock code, password, or short secret across separate people or safes, and print crisp black-and-white paper recovery cards.</p>
 <div class="sub-tabs" role="tablist" aria-label="Split or combine">
 <button type="button" id="split-tab-split" class="sub-tab is-on" role="tab" aria-selected="true">Split a key</button>
 <button type="button" id="split-tab-combine" class="sub-tab" role="tab" aria-selected="false">Combine pieces</button>
@@ -640,18 +658,30 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
 
 <section id="pane-verify" class="room-col" hidden data-brave-view-panel="selftest">
 <div class="paper-card pad-card">
-<h1 class="disp-h">Offline cryptographic self-test</h1>
-<p class="body-muted">Run a full local verification of dual-cipher BNE2, Argon2id, Shamir &amp; 2-of-2 OTP splitting, botanical SVG seals, and 5-Family Sovereign post-quantum math with zero network calls.</p>
+<h1 class="disp-h">Offline math self-test</h1>
+<p class="body-muted">Verify dual-cipher encryption, Argon2id password locking, Shamir and 2-of-2 key splitting, visual seals, and 5-family post-quantum encryption locally with zero network calls.</p>
 <button type="button" id="local-selftest-btn" class="btn-primary btn-sm" data-brave-action="run-selftest">Run offline self-test</button>
 <pre id="local-selftest-out" class="code-block" hidden data-brave-output="selftest"></pre>
 </div>
 </section>
 </main>
 <footer class="foot"><div class="foot-inner">
-<p class="foot-by">Made with <svg class="heart" viewBox="0 0 16 16" width="12" height="12" aria-label="love"><path d="M8 13.4 2.7 8.4a3.3 3.3 0 0 1 4.7-4.6L8 4.4l.6-.6a3.3 3.3 0 0 1 4.7 4.6Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg> by Jonas Hertner</p>
-<p class="foot-links-row"><span>Offline edition · Zero network · v1.0.0</span></p>
+<button type="button" id="about-btn" class="foot-by foot-btn" aria-haspopup="dialog" aria-controls="about-dialog">About brave.new</button>
+<p class="foot-links-row"><span>Offline edition · Zero network · v1.0.1</span></p>
 </div></footer>
 </div>
+<dialog id="about-dialog" class="modal modal-about" aria-labelledby="about-title"><div class="modal-head"><h2 id="about-title" class="modal-title">About brave.new</h2><button type="button" id="about-close" class="icon-btn" aria-label="Close">×</button></div><div id="about-body" class="modal-body">
+<p class="about-lead">brave.new is a simple way to hand someone a private note or file, like passing a sealed envelope across a table. This standalone offline edition runs completely inside your browser with zero network access (connect-src 'none').</p>
+<section class="about-sec"><h3 class="about-h">Why it exists</h3><p class="about-p">Everyday private things (passwords, legal papers, tax records, medical files, family documents) should not sit unencrypted forever in email threads, chat logs, or corporate clouds. Protecting them should not require accounts, installs, or trusting a server operator. Strong, future-proof privacy should feel effortless.</p></section>
+<section class="about-sec"><h3 class="about-h">Where your files are stored</h3><div class="about-list">
+<div class="about-item"><strong>1. This offline edition (.html / .pivault)</strong><p>Stored nowhere online. Everything encrypts and saves straight onto your own device with zero network traffic.</p></div>
+<div class="about-item"><strong>2. Hosted links on brave.new (Send)</strong><p>Your browser encrypts first and stores only unreadable bytes temporarily on Cloudflare's edge storage (R2 and Durable Objects), with no account, no filename, and no unlock key (the key stays strictly after <code>#</code> in your link). By default, the server deletes the file after the first download, on expiry, or when withdrawn. Cloudflare still briefly sees your IP address, padded size bucket, and open time.</p></div>
+<div class="about-item"><strong>3. Direct device-to-device (P2P)</strong><p>Streamed directly between browsers over an encrypted WebRTC tunnel; the server only hands off the brief pairing signal. WebRTC exposes IP addresses to the connected peer and STUN server.</p></div>
+<div class="about-item"><strong>4. Receiving address (/to/)</strong><p>Senders lock files specifically to your public keys onto a temporary Cloudflare inbox; only your saved private key (<code>.sec</code> or recovery sheet) or one-time keys backup (<code>.json</code>) can unlock them.</p></div>
+</div></section>
+<section class="about-sec"><h3 class="about-h">You do not have to take our word for it</h3><p class="about-p">brave.new is free and open source under the MIT license, with zero accounts or tracking. Open the Self-test tab here to verify the encryption math offline, or use the Verify tab on brave.new to check live file hashes and DNSSEC.</p></section>
+<div class="about-foot"><span>Made by Jonas Hertner (jhertner.com)</span><span>MIT open source · Offline edition</span></div>
+</div></dialog>
 <div id="print-recovery-sheet" aria-hidden="true"></div>
 <script>const BNE2 = (() => {
 /**
@@ -4938,7 +4968,7 @@ function buildOfflineHtml(ciphertextBytes, { hasPassphrase = false, sealHex = ""
     ? "Opens offline with the sender's password."
     : "Opens offline. Key is never stored here.";
 
-  return `<!doctype html><html lang="en" data-t="d"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';img-src data:;connect-src 'none'"><title>brave.new · offline</title><style>:root{--g:#ECECEA;--s:#FCFCFAe0;--w:#E8E8E58f;--l:#0B0B0A24;--t:#0B0B0A;--m:#52524F;--v:#1A5C4B;--e:#9A2E22}[data-t="d"]{--g:#070707;--s:#101010d6;--w:#FFF1;--l:#F0F0EC26;--t:#F0F0EC;--m:#9C9C97;--v:#76BFA7;--e:#E27A6C}*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;min-height:100svh;display:flex;flex-direction:column;padding:16px 4vw;background:var(--g);color:var(--t);font:15px/1.5 -apple-system,sans-serif}.g{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}header,main{position:relative;z-index:1;margin:0 auto}header{width:min(1040px,100%);height:40px}header,.h,.z,li,.r{display:flex;align-items:center}header,.z,li{justify-content:space-between}.r{gap:8px;font-weight:500}#thm,.e{display:grid;place-items:center;flex:none}#thm{width:40px;height:40px;padding:0;border:0;background:0;color:var(--t);opacity:.8}[data-t="d"] #thm svg{transform:rotate(180deg)}main{margin:auto;width:min(484px,100%);background:var(--s);border:1px solid var(--l);border-radius:14px;box-shadow:0 20px 56px #0006;backdrop-filter:blur(16px);overflow:hidden}.d{padding:22px;display:grid;gap:12px}.h{gap:12px}.e,input,pre,li{background:var(--w);border:1px solid var(--l);border-radius:10px}.e{width:38px;height:38px}h1,p,pre,ul{margin:0}h1{font-size:21px;font-weight:400;letter-spacing:-.025em}p{color:var(--m);font-size:13.5px}form,ul{display:grid;gap:8px}label{font-size:12.5px;font-weight:500}input,button{height:44px;border-radius:10px}input{width:100%;padding:0 12px;color:var(--t);font:14px monospace;outline:0}input:focus{border-color:var(--v)}:is(input,button):focus-visible{outline:1.5px solid var(--v);outline-offset:2px}button{padding:0 16px;border:0;background:var(--t);color:var(--g);font:500 13.5px/1 sans-serif;cursor:pointer}.q{background:0;color:var(--t);border:1px solid var(--l)}.a{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.x{color:var(--e);font-size:13px;font-weight:500}pre,li{word-break:break-word}pre{padding:12px;white-space:pre-wrap;max-height:52vh;overflow:auto}ul{list-style:none;padding:0}li{gap:10px;padding:8px 12px;font-size:13px}li button{height:34px;padding:0 12px;font-size:12px}.z{padding:8px 22px;border-top:1px solid var(--l);background:var(--w);font-size:11.5px;color:var(--m)}@media(max-width:480px){.d{padding:18px}.z{padding:8px 18px}input{font-size:16px}}@media(prefers-contrast:more){main,input,pre,li{border:1.5px solid var(--t);backdrop-filter:none}.g{display:none}}@media print{.g,header,.z,button{display:none!important}body,main,pre,li{background:#FFF;color:#000;box-shadow:none;border-color:#000}}</style></head><body>${BOTANICAL_BG}<header><span class="r"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"><circle cx="8" cy="8" r="6" stroke-width="1.2"/><circle cx="8" cy="8" r="2.2" fill="currentColor" stroke="none"/></svg>brave.new · offline</span><button type="button" id="thm" aria-label="Toggle theme" aria-pressed="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"><circle cx="8" cy="8" r="6" stroke-width="1.3"/><path d="M8 2a6 6 0 0 1 0 12Z" fill="currentColor" stroke="none"/></svg></button></header><main data-brave-offline-vault="bne2" data-brave-has-passphrase="${hasPassphrase}" data-brave-dual-cascade="${usesDualCascade}" data-brave-argon2id="${usesArgon2id}" data-brave-seal="${sealTag}"><section id="lock" class="d"><div class="h"><span class="e"><svg viewBox="0 0 32 32" width="24" height="24" fill="none" stroke="currentColor" stroke-linecap="round"><circle cx="16" cy="16" r="14" stroke-width=".8" opacity=".6"/><path d="M16 12V4m0 16v8m-4-12H4m16 0h8M13 13 8 8m11 11 5 5m0-11-5-5m-6 11-5 5" stroke-width=".85" opacity=".8"/><circle cx="16" cy="16" r="3.4" stroke-width=".8" opacity=".55"/><circle cx="16" cy="16" r="1.7" fill="var(--v)" stroke="none"/></svg></span><h1>Private offline file.</h1></div><p>${modeNote}</p><form id="form"><label for="sec">${promptLabel}</label><input id="sec" type="${inputType}" placeholder="${promptPlaceholder}" autocomplete="off" autofocus><button id="btn" type="submit">Unlock</button></form><p id="err" class="x" role="alert" hidden></p></section><section id="out" class="d" hidden><div class="h"><h1>Unlocked.</h1></div><p id="auth-info" hidden>This reader opened the file without checking the sender's signature. Use the full offline app to verify it.</p><div id="note-wrap" hidden><pre id="note"></pre><div class="a"><button id="copy" type="button">Copy text</button><button id="wipe" type="button" class="q">Lock &amp; clear</button></div></div><div id="files-wrap" hidden><ul id="files"></ul></div></section><div class="z"><span>Maximum privacy · Zero network</span><span>Offline</span></div></main><script id="payload" type="text/plain">${b64}<\/script><script>${usesArgon2id ? OFFLINE_ARGON2ID_SCRIPT : ""}${usesDualCascade ? OFFLINE_DUAL_CASCADE_SCRIPT : ""}${OFFLINE_DECRYPTOR_SCRIPT}<\/script></body></html>`;
+  return `<!doctype html><html lang="en" data-t="d"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';img-src data:;connect-src 'none'"><title>brave.new · offline</title><style>:root{--g:#ECECEA;--s:#FCFCFAe0;--w:#E8E8E58f;--l:#0B0B0A24;--t:#0B0B0A;--m:#52524F;--v:#1A5C4B;--e:#9A2E22}[data-t="d"]{--g:#070707;--s:#101010d6;--w:#FFF1;--l:#F0F0EC26;--t:#F0F0EC;--m:#9C9C97;--v:#76BFA7;--e:#E27A6C}*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;min-height:100svh;display:flex;flex-direction:column;padding:16px 4vw;background:var(--g);color:var(--t);font:15px/1.5 -apple-system,sans-serif}.g{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}header,main{position:relative;z-index:1;margin:0 auto}header{width:min(1040px,100%);height:40px}header,.h,.z,li,.r{display:flex;align-items:center}header,.z,li{justify-content:space-between}.r{gap:8px;font-weight:500}#thm,.e{display:grid;place-items:center;flex:none}#thm{width:40px;height:40px;padding:0;border:0;background:0;color:var(--t);opacity:.8}[data-t="d"] #thm svg{transform:rotate(180deg)}main{margin:auto;width:min(484px,100%);background:var(--s);border:1px solid var(--l);border-radius:14px;box-shadow:0 20px 56px #0006;backdrop-filter:blur(16px);overflow:hidden}.d{padding:22px;display:grid;gap:12px}.h{gap:12px}.e,input,pre,li{background:var(--w);border:1px solid var(--l);border-radius:10px}.e{width:38px;height:38px}h1,p,pre,ul{margin:0}h1{font-size:21px;font-weight:400;letter-spacing:-.025em}p{color:var(--m);font-size:13.5px}form,ul{display:grid;gap:8px}label{font-size:12.5px;font-weight:500}input,button{height:44px;border-radius:10px}input{width:100%;padding:0 12px;color:var(--t);font:14px monospace;outline:0}input:focus{border-color:var(--v)}:is(input,button):focus-visible{outline:1.5px solid var(--v);outline-offset:2px}button{padding:0 16px;border:0;background:var(--t);color:var(--g);font:500 13.5px/1 sans-serif;cursor:pointer}.q{background:0;color:var(--t);border:1px solid var(--l)}.a{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.x{color:var(--e);font-size:13px;font-weight:500}pre,li{word-break:break-word}pre{padding:12px;white-space:pre-wrap;max-height:52vh;overflow:auto}ul{list-style:none;padding:0}li{gap:10px;padding:8px 12px;font-size:13px}li button{height:34px;padding:0 12px;font-size:12px}.z{padding:8px 22px;border-top:1px solid var(--l);background:var(--w);font-size:11.5px;color:var(--m)}@media(max-width:480px){.d{padding:18px}.z{padding:8px 18px}input{font-size:16px}}@media(prefers-contrast:more){main,input,pre,li{border:1.5px solid var(--t);backdrop-filter:none}.g{display:none}}@media print{.g,header,.z,button{display:none!important}body,main,pre,li{background:#FFF;color:#000;box-shadow:none;border-color:#000}}</style></head><body>${BOTANICAL_BG}<header><span class="r"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"><circle cx="8" cy="8" r="6" stroke-width="1.2"/><circle cx="8" cy="8" r="2.2" fill="currentColor" stroke="none"/></svg>brave.new · offline</span><button type="button" id="thm" aria-label="Toggle theme" aria-pressed="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"><circle cx="8" cy="8" r="6" stroke-width="1.3"/><path d="M8 2a6 6 0 0 1 0 12Z" fill="currentColor" stroke="none"/></svg></button></header><main data-brave-offline-vault="bne2" data-brave-has-passphrase="${hasPassphrase}" data-brave-dual-cascade="${usesDualCascade}" data-brave-argon2id="${usesArgon2id}" data-brave-seal="${sealTag}"><section id="lock" class="d"><div class="h"><span class="e"><svg viewBox="0 0 32 32" width="24" height="24" fill="none" stroke="currentColor" stroke-linecap="round"><circle cx="16" cy="16" r="14" stroke-width=".8" opacity=".6"/><path d="M16 12V4m0 16v8m-4-12H4m16 0h8M13 13 8 8m11 11 5 5m0-11-5-5m-6 11-5 5" stroke-width=".85" opacity=".8"/><circle cx="16" cy="16" r="3.4" stroke-width=".8" opacity=".55"/><circle cx="16" cy="16" r="1.7" fill="var(--v)" stroke="none"/></svg></span><h1>Private offline file.</h1></div><p>${modeNote}</p><form id="form"><label for="sec">${promptLabel}</label><input id="sec" type="${inputType}" placeholder="${promptPlaceholder}" autocomplete="off" autofocus><button id="btn" type="submit">Unlock</button></form><p id="err" class="x" role="alert" hidden></p></section><section id="out" class="d" hidden><div class="h"><h1>Unlocked.</h1></div><p id="auth-info" hidden>This reader opened the file without checking the sender's signature. Use the full offline app to verify it.</p><div id="note-wrap" hidden><pre id="note"></pre><div class="a"><button id="copy" type="button">Copy text</button><button id="wipe" type="button" class="q">Lock &amp; clear</button></div></div><div id="files-wrap" hidden><ul id="files"></ul></div></section><div class="z"><span>Encrypted locally · Zero network</span><span>Offline</span></div></main><script id="payload" type="text/plain">${b64}<\/script><script>${usesArgon2id ? OFFLINE_ARGON2ID_SCRIPT : ""}${usesDualCascade ? OFFLINE_DUAL_CASCADE_SCRIPT : ""}${OFFLINE_DECRYPTOR_SCRIPT}<\/script></body></html>`;
 }
 
 function extractOfflinePayloadFromHtml(html) {
@@ -11742,6 +11772,16 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
     $("theme-btn").setAttribute("aria-label", dark ? "Switch to light room" : "Switch to dark room");
   });
 
+  const aboutDlg = $("about-dialog");
+  $("about-btn")?.addEventListener("click", () => {
+    if (!aboutDlg) return;
+    aboutDlg._ret = document.activeElement instanceof HTMLElement ? document.activeElement : $("about-btn");
+    if (!aboutDlg.open) aboutDlg.showModal();
+  });
+  $("about-close")?.addEventListener("click", () => aboutDlg?.close());
+  aboutDlg?.addEventListener("click", (e) => { if (e.target === aboutDlg) aboutDlg.close(); });
+  aboutDlg?.addEventListener("close", () => { const r = aboutDlg._ret; aboutDlg._ret = null; r?.focus?.(); });
+
   // TAB 1: LOCK OFFLINE FILE (BNE2 Flag 0x08 Dual-Cipher Default)
   const lockFiles = [];
   let lastSealedCode = "";
@@ -11820,7 +11860,7 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
         $("lock-code").value = fn;
         $("lock-copy-btn").hidden = true;
         $("lock-qr-panel").hidden = true;
-        $("lock-msg").textContent = "Saved with your password. Nothing left your device.";
+        $("lock-msg").textContent = "Locked with your password. Nothing left this device. Confirm the file saved before deleting your original.";
       } else {
         const code = BNE2.encodeUnlockCode(sealed.keyBytes);
         sealed.keyBytes.fill(0);
@@ -11829,7 +11869,7 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
         $("lock-copy-btn").hidden = false;
         $("lock-qr").innerHTML = QR.renderQrSvg(code);
         $("lock-qr-panel").hidden = false;
-        $("lock-msg").textContent = "Save this unlock code separately. The file cannot open without it.";
+        $("lock-msg").textContent = "Keep this unlock code separate from the .html file. Confirm the download saved before deleting your original.";
       }
     } catch (e) {
       err.textContent = e.message || "Could not lock file."; err.hidden = false;

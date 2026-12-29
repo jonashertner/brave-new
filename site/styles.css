@@ -61,7 +61,7 @@ button,input,textarea,select{font-family:inherit;color:inherit}button,a{-webkit-
 .plate-seam:hover{color:var(--ink);background:var(--surface-strong)}.seam-link{color:var(--ink);font-weight:500;white-space:nowrap}
 .foot{position:fixed;left:0;right:0;bottom:0;z-index:2;height:40px;display:flex;align-items:center;padding:0 clamp(20px,4.5vw,52px);pointer-events:none}
 .foot-inner{width:min(1280px,100%);margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:11.5px;color:var(--ink);opacity:.78;text-shadow:var(--foot-glow)}
-.foot-by,.foot-links-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}.foot-by{gap:5px}.heart{display:inline-block;vertical-align:-2px;color:var(--ink-2)}
+.foot-by,.foot-links-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}.foot-by{gap:5px}.foot-btn{border:0;background:0;padding:0;font:inherit;pointer-events:auto}
 .foot a{pointer-events:auto;color:var(--ink-2);text-decoration:none;transition:color .18s}.foot a:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 @media(max-width:860px){.paper-card{background:var(--surface-strong)}}
 @media(max-width:768px){.util-tab{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:0 6px}.theme-btn{width:44px;height:44px}.seg-btn{height:44px}.action-row .btn-primary,.btn-offline{height:46px}}

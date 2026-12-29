@@ -276,9 +276,11 @@ test("v1.0.0 Swiss Optical Instrument UX invariants: single drifting-seeds ident
   assert.equal(/RTCPeerConnection/.test(appSrc), false, "app.js MUST NEVER instantiate RTCPeerConnection directly");
   // Regression guard: modern Chromium/Node Blob.prototype.bytes() is a truthy Function; app.js MUST check instanceof Uint8Array
   assert.match(appSrc, /f\.bytes instanceof Uint8Array/, "app.js must guard f.bytes with instanceof Uint8Array against Blob.prototype.bytes()");
-  // Full-bleed floating canvas footer links
-  assert.match(html, /Made with /);
-  assert.match(html, /https:\/\/jhertner\.com/);
+  // Full-bleed floating canvas footer links + About brave.new trigger & modal
+  assert.equal(/Made with /.test(html), false, "Footer 'Made with' must be replaced by About brave.new trigger");
+  assert.ok(html.includes('id="about-btn"'), 'Missing id="about-btn" in site/index.html');
+  assert.match(html, /About brave\.new/);
+  assert.ok(html.includes('id="about-dialog"'), 'Missing id="about-dialog" in site/index.html');
   assert.match(html, /https:\/\/github\.com\/jonashertner\/brave-new/);
   assert.match(html, /href="\/brave-new-local\.html"/);
   assert.match(html, /href="\/proofs"/);
@@ -365,10 +367,12 @@ test("Open-source repo files (MIT LICENSE, .gitignore, README.md) and PWA / soci
   assert.match(secTxt, /https:\/\/jhertner\.com/);
   assert.match(secTxt, /PIVAULT2/);
 
-  // Verify site/guide.js 3-tab Method room content
+  // Verify site/guide.js 3-tab Method room + About brave.new dialog content
   const guideSrc = fs.readFileSync(path.join(SITE, "guide.js"), "utf8");
   assert.match(guideSrc, /two independent ciphers/);
   assert.match(guideSrc, /mountMethodRoom/);
+  assert.match(guideSrc, /renderAboutDialog/);
+  assert.match(guideSrc, /https:\/\/jhertner\.com/);
 
   // Validate manifest.webmanifest schema including PWA share_target & file_handlers
   const manifest = JSON.parse(fs.readFileSync(path.join(SITE, "manifest.webmanifest"), "utf8"));
@@ -414,6 +418,45 @@ test("Open-source repo files (MIT LICENSE, .gitignore, README.md) and PWA / soci
   }
   assert.equal(ogW, 1200, "og.jpg width must be 1200");
   assert.equal(ogH, 630, "og.jpg height must be 630");
+});
+
+test("About brave.new button & modal exist in hosted and offline editions with honest 4-mode storage disclosure and zero offline URLs", () => {
+  const html = fs.readFileSync(path.join(SITE, "index.html"), "utf8");
+  const guideSrc = fs.readFileSync(path.join(SITE, "guide.js"), "utf8");
+  const localApp = fs.readFileSync(path.join(SITE, "brave-new-local.html"), "utf8");
+
+  // Hosted edition: lightweight button + empty dialog in index.html; lazy content in guide.js
+  assert.ok(html.includes('id="about-btn"'));
+  assert.ok(html.includes('id="about-dialog"'));
+  assert.equal(/Made with /.test(html), false);
+  for (const rx of [
+    /Why it exists/,
+    /Where your files are stored/,
+    /Cloudflare's edge storage \(R2 and Durable Objects\)/,
+    /IP address/,
+    /Save offline \(\.html \/ \.pivault\)/,
+    /Direct device-to-device \(P2P\)/,
+    /WebRTC exposes IP addresses/,
+    /Receiving address \(\/to\/\)/,
+    /MIT license/,
+    /DNSSEC/,
+    /Jonas Hertner/,
+    /https:\/\/jhertner\.com/,
+  ]) {
+    assert.match(guideSrc, rx, `Hosted About modal in site/guide.js missing ${rx}`);
+  }
+
+  // Offline edition: About button + dialog inline, honest 4-mode explanation, plain jhertner.com, ZERO https:// URLs
+  assert.ok(localApp.includes('id="about-btn"'));
+  assert.ok(localApp.includes('id="about-dialog"'));
+  assert.match(localApp, /About brave\.new/);
+  assert.equal(/Made with /.test(localApp), false, "Offline footer 'Made with' must be replaced by About brave.new");
+  assert.match(localApp, /Why it exists/);
+  assert.match(localApp, /Where your files are stored/);
+  assert.match(localApp, /R2 and Durable Objects/);
+  assert.match(localApp, /WebRTC exposes IP addresses/);
+  assert.match(localApp, /Jonas Hertner \(jhertner\.com\)/);
+  assert.equal(/https:\/\//i.test(localApp), false, "Offline brave-new-local.html must contain 0 https:// URLs");
 });
 
 test("Service Worker site/sw.js NEVER caches /api/*, /s/*, /to/*, /p/*, /mcp; intercepts POST /_share-target 100% locally with 0 network", async () => {

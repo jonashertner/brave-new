@@ -205,9 +205,9 @@ ol{margin:8px 0 0;padding-left:20px;color:#52524F;font-size:13.5px}
   <div class="sec"><div class="lbl">Public key fingerprint (SHA3-256)</div><div class="mono">${safeFp}</div></div>
   <div class="sec warn"><div class="lbl">Private recovery key (keep strictly private)</div><div class="mono">${safeKey}</div></div>
   <div class="sec"><div class="lbl">How to restore and unlock drops later</div><ol>
-    <li>Keep this printed page or offline copy in a safe place.</li>
-    <li>Use the recovery seed for files sent to your permanent key. One-time deliveries require the original device or the separate one-time keys backup.</li>
-    <li>The 4-character [XXXX] checksum verifies your transcription automatically.</li>
+    <li>Store this printed page or offline copy somewhere safe. Anyone with this key can open files locked to your permanent key.</li>
+    <li>Use this recovery seed for timed links and saved .pivault files. Hosted 1-open deliveries use single-use keys, which require the original browser or your separate .json backup.</li>
+    <li>The 4-character [XXXX] checksum catches typos automatically when restoring.</li>
   </ol></div>
 </main>
 </body>
@@ -334,7 +334,7 @@ export async function mountReceiveHub(mount, { focusOpen = false, focusSend = fa
     el("h1", { class: "purpose-title", text: "Private receiving link" }),
     el("p", {
       class: "purpose-sub",
-      text: "Share one link so anyone can send you private files that only you can open. Maximum post-quantum protection is on automatically.",
+      text: "Share one public link so anyone can send you private notes or files that only you can open. Five-layer post-quantum encryption is on automatically.",
     })
   );
 
@@ -342,8 +342,8 @@ export async function mountReceiveHub(mount, { focusOpen = false, focusSend = fa
   const backupGuide = el(
     "p",
     { class: "guide-note" },
-    el("strong", { text: "Two backups before sharing: " }),
-    "Your permanent key (.sec or recovery sheet) opens timed links and saved .pivault files. Your separate one-time keys backup (.json) is required to open hosted one-read deliveries on another device (otherwise only this browser has them)."
+    el("strong", { text: "Save two backups before sharing: " }),
+    "1) Your permanent key (.sec file or recovery sheet) opens timed links and saved .pivault files on any device. 2) Your one-time keys backup (.json) opens hosted 1-open deliveries on another device, because each 1-open delivery uses a single-use key stored only in this browser unless backed up."
   );
   const labelInput = el("input", { id: "recv-label-in", type: "text", class: "input", "aria-label": "Link name (optional)", placeholder: "e.g. Tips or Legal intake", maxlength: "64" });
   const wrapPassInput = el("input", { id: "recv-wrap-pass", type: "password", class: "input", "aria-label": "Private key password (optional)", placeholder: "Optional password to protect your .sec key file", autocomplete: "new-password" });
@@ -475,14 +475,14 @@ export async function mountReceiveHub(mount, { focusOpen = false, focusSend = fa
       backupDonePrekeys = !prekeyBackupJson;
       hasActiveSetup = true;
 
-      const checkPrimaryEl = el("span", { class: "caption mono", text: "[ ] 1. Permanent key (.sec) or recovery sheet (timed links & .pivault files)" });
+      const checkPrimaryEl = el("span", { class: "caption mono", text: "[ ] 1. Permanent key (.sec or recovery sheet): opens timed links & .pivault files" });
       const checkPrekeysEl = prekeyBackupJson
-        ? el("span", { class: "caption mono", text: `[ ] 2. One-time keys backup (.json) (one-read links on another device${prekeysStored ? "; also cached in this browser" : "; browser storage unavailable, required now"})` })
+        ? el("span", { class: "caption mono", text: `[ ] 2. One-time keys backup (.json): opens 1-open links on another device (${prekeysStored ? "also saved in this browser" : "browser storage unavailable, download now"})` })
         : null;
       const syncChecklist = () => {
-        checkPrimaryEl.textContent = `${backupDonePrimary ? "[x]" : "[ ]"} 1. Permanent key (.sec) or recovery sheet (timed links & .pivault files)`;
+        checkPrimaryEl.textContent = `${backupDonePrimary ? "[x]" : "[ ]"} 1. Permanent key (.sec or recovery sheet): opens timed links & .pivault files`;
         if (checkPrekeysEl) {
-          checkPrekeysEl.textContent = `${backupDonePrekeys ? "[x]" : "[ ]"} 2. One-time keys backup (.json) (one-read links on another device${prekeysStored ? "; also cached in this browser" : "; browser storage unavailable, required now"})`;
+          checkPrekeysEl.textContent = `${backupDonePrekeys ? "[x]" : "[ ]"} 2. One-time keys backup (.json): opens 1-open links on another device (${prekeysStored ? "also saved in this browser" : "browser storage unavailable, download now"})`;
         }
       };
 
@@ -507,7 +507,7 @@ export async function mountReceiveHub(mount, { focusOpen = false, focusSend = fa
         ),
         copyBar,
         el("div", { class: "safety-box" },
-          el("span", { class: "proof-title is-jade", text: "6-word safety phrase (verify by voice)" }),
+          el("span", { class: "proof-title is-jade", text: "6-word safety phrase (check by voice or in person)" }),
           el("span", { class: "safety-words", text: safetyWords }),
           el("span", { class: "caption mono", text: `${formatSealCode(kp.fingerprint)} · Key fingerprint: ${groupFingerprint(kp.fingerprint)}` })
         ),
@@ -601,7 +601,7 @@ export async function mountReceiveHub(mount, { focusOpen = false, focusSend = fa
   toBtn.addEventListener("click", openRecipient);
   toInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); openRecipient(); } });
   const paneSend = el("div", { class: "sub-panel", hidden: true },
-    el("p", { class: "body-muted", text: "Paste someone's receiving link to lock a note or file so only they can open it." }),
+    el("p", { class: "body-muted", text: "Paste someone's receiving link (/to/...) to lock a note or file so only their private key can open it." }),
     el("div", { class: "stack" }, el("label", { class: "label-sm", for: "recv-to-url", text: "Recipient link" }), toInput),
     toErr, el("div", { class: "row" }, toBtn)
   );
@@ -658,7 +658,7 @@ export async function mountReceiveHub(mount, { focusOpen = false, focusSend = fa
       decOut.append(el("strong", { class: "card-h", text: "Unlocked on your device." }));
       if (verSender?.verified) {
         decOut.append(el("div", { class: "safety-box" },
-          el("span", { class: "proof-title is-jade", text: verSender.pqSigned ? "Verified sender · Quantum-proof signature" : "Verified sender" }),
+          el("span", { class: "proof-title is-jade", text: verSender.pqSigned ? "Verified sender · Post-quantum signature" : "Verified sender" }),
           el("span", { class: "safety-words", text: verSender.safetyWords })
         ));
       }
@@ -689,6 +689,7 @@ export async function mountReceiveHub(mount, { focusOpen = false, focusSend = fa
     }
   });
   const paneUnlock = el("div", { class: "sub-panel", hidden: true },
+    el("p", { class: "body-muted", text: "Unlock a saved .pivault file using your permanent private key (.sec) or recovery phrase. Everything stays on your device." }),
     el("div", { class: "row" }, ctIn, ctBtn, ctLbl),
     el("div", { class: "row" }, secIn, secBtn, secLbl),
     secPassIn, paperIn, pskIn, decErr,
@@ -897,12 +898,12 @@ export async function mountSendTo(mount, pubId) {
   const pskBand = el("div", { class: "drawer-band" },
     el("div", { class: "pass-bar" }, pskInput, pskGen, pskReveal),
     el("div", { class: "pass-meta" },
-      el("span", { class: "caption", text: "Extra layer: stays safe even if all public-key math is ever broken." }),
+      el("span", { class: "caption", text: "Optional extra lock: protects this drop even if all public-key math were ever broken." }),
       el("div", { class: "kdf-seg" }, kdf64, kdf256)
     )
   );
 
-  // Single merged quantum-proof signature checkbox (Ed25519 + SLH-DSA-SHAKE-256f)
+  // Single merged post-quantum signature checkbox (Ed25519 + SLH-DSA-SHAKE-256f)
   const signChk = el("input", { type: "checkbox" });
   const signWordsLbl = el("span", { class: "caption mono", hidden: true });
   signChk.addEventListener("change", async () => {
@@ -921,7 +922,7 @@ export async function mountSendTo(mount, pubId) {
       signChk,
       el("span", { class: "chk-copy" },
         el("span", { class: "chk-title", text: "Prove it came from me" }),
-        el("span", { class: "chk-desc", text: "Adds a quantum-proof signature so the recipient knows you sent it." })
+        el("span", { class: "chk-desc", text: "Adds a post-quantum signature so the recipient can confirm you sent this." })
       )
     ),
     signWordsLbl
@@ -930,8 +931,8 @@ export async function mountSendTo(mount, pubId) {
   const modeHelp = el("p", { class: "caption", role: "status" });
   const setModeHelp = () => {
     modeHelp.textContent = selectedMode === "burn"
-      ? "Uses a one-time key if available. Otherwise uses the recipient’s permanent key."
-      : "Uses the recipient’s permanent key so the file can be opened again.";
+      ? "Uses one of the recipient's single-use keys (if available) for forward secrecy. Otherwise uses their permanent key."
+      : "Uses the recipient's permanent key so it can be opened on any device with their .sec file or recovery sheet.";
   };
   setModeHelp();
   const modeButtons = [];
@@ -1031,7 +1032,7 @@ export async function mountSendTo(mount, pubId) {
         outWrap.textContent = "";
         outWrap.append(
           el("strong", { class: "card-h", text: "Offline sealed file saved." }),
-          el("p", { class: "caption", text: "Only the recipient's private key can open this file." }),
+          el("p", { class: "caption", text: "Only this recipient's permanent private key (.sec or recovery sheet) can open this file." }),
           el("div", { class: "row" }, wireBtn)
         );
         outWrap.hidden = false;
@@ -1070,8 +1071,8 @@ export async function mountSendTo(mount, pubId) {
         el("p", {
           class: "caption",
           text: activePrekey
-            ? "Locked with a one-time forward-secrecy key. Only your recipient can open it."
-            : "Locked with the recipient’s permanent key.",
+            ? "Locked with a single-use key for forward secrecy. Only the recipient (on their setup browser or with their .json backup) can open it."
+            : "Locked with the recipient's permanent key. Only their .sec file or recovery sheet can open it.",
         }),
         el("div", { class: "copy-bar", title: "Click anywhere to copy", onclick: () => { field.select(); doCopyUrl(); } }, field, copyBtn),
         el("div", { class: "row" }, wireBtn)
@@ -1132,11 +1133,11 @@ export async function mountSendTo(mount, pubId) {
       stampSlot,
       el("div", { class: "seal-copy" },
         el("h1", { class: "serif-h", text: recipientTitle }),
-        el("p", { class: "caption", text: "Maximum post-quantum protection is active. Only this recipient can unlock your drop." })
+        el("p", { class: "caption", text: "Five-layer post-quantum encryption is active. Only this recipient's private key can unlock your drop." })
       )
     ),
     el("div", { class: "safety-box" },
-      el("span", { class: "proof-title is-jade", text: "Verify recipient safety phrase by voice" }),
+      el("span", { class: "proof-title is-jade", text: "Confirm these 6 words with the recipient (by voice or another channel)" }),
       el("span", { class: "safety-words", text: safetyWords })
     ),
     scratch,
@@ -1207,7 +1208,7 @@ export function mountPqClaimControls(container, { prekeyId = null } = {}) {
       el("div", { class: "seal-pills" },
         el("span", { class: "pill-verd" },
           el("span", { class: "dot-verd", "aria-hidden": "true" }),
-          el("span", { text: "One-time key matched locally (erased from this device after unlock)" })
+          el("span", { text: "Single-use key found on this device (erased here once unlocked)" })
         )
       ),
       pskInput
@@ -1216,11 +1217,11 @@ export function mountPqClaimControls(container, { prekeyId = null } = {}) {
     if (prekeyId) {
       secInput.accept = ".json,application/json";
       secBtn.textContent = "Choose one-time keys backup";
-      secStatus.textContent = "This delivery requires a matching one-time key. The ordinary key and recovery sheet cannot open it.";
+      secStatus.textContent = "This 1-open delivery used a single-use key. Import your one-time keys backup (.json); your permanent .sec file or recovery sheet cannot open it.";
       paperInput.hidden = true;
     }
     container.append(
-      el("span", { class: "label-sm", text: prekeyId ? "One-time key" : "Your personal key (stays strictly on your device)" }),
+      el("span", { class: "label-sm", text: prekeyId ? "One-time keys backup (.json)" : "Your permanent private key (stays on your device)" }),
       el("div", { class: "row" }, secInput, secBtn, secStatus),
       secPass, paperInput, pskInput
     );

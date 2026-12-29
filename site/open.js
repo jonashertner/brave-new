@@ -128,7 +128,7 @@ export async function mountOpenView(mount, blobId, onNewDrop, options = {}) {
       if (disposed) return;
       if (res.status === 404) {
         dispose();
-        showGone(mount, "It was already opened, withdrawn or expired.", onNewDrop, onOpenAnother);
+        showGone(mount, "It was already opened, withdrawn by the sender, or expired.", onNewDrop, onOpenAnother);
         return;
       }
       if (!res.ok) throw new Error("Metadata unavailable");
@@ -138,7 +138,7 @@ export async function mountOpenView(mount, blobId, onNewDrop, options = {}) {
       mount.textContent = "";
       mount.append(
         el("h1", { class: "serif-h", text: "Could not check this drop." }),
-        el("p", { class: "body-muted", text: "No opening was requested. Check your connection or wait a moment, then try again." }),
+        el("p", { class: "body-muted", text: "Nothing was downloaded or spent. Check your connection and try again." }),
         el("div", { class: "row" },
           el("button", { type: "button", class: "btn-primary", text: "Try again", onclick: load }),
           onOpenAnother ? el("button", { type: "button", class: "btn-outline", text: "Open another link", onclick: () => { dispose(); onOpenAnother(); } }) : null,
@@ -214,7 +214,7 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
   });
   const codeWrap = el("div", { class: "stack", hidden: !separateCode },
     el("label", { class: "label-sm", text: "Unlock code" }), codeInput,
-    el("span", { class: "caption", text: "This link has no key. Enter the code sent separately or ask for the complete link." })
+    el("span", { class: "caption", text: "This link does not carry the key. Enter the unlock code sent separately, or ask for the full link." })
   );
   const passInput = el("input", {
     type: "password",
@@ -242,8 +242,8 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
   const claimWarn = el("p", {
     class: "caption",
     text: meta.burnAfterRead
-      ? "Untouched one-read link: clicking Use my one download spends the only download on the server."
-      : `Untouched timed link: opening uses 1 download${Number.isInteger(meta.remainingDownloads) ? ` (${meta.remainingDownloads} left)` : ""}.`,
+      ? "Preview only: nothing has been spent yet. Clicking Use my one download spends the only download on the server."
+      : `Preview only: opening uses 1 download${Number.isInteger(meta.remainingDownloads) ? ` (${meta.remainingDownloads} left)` : ""}.`,
   });
   const statusLine = el("p", { class: "caption", role: "status", hidden: true });
   const errLine = el("p", { class: "alert-err", role: "alert", hidden: true });
@@ -258,13 +258,13 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
 
   function syncStateCopy() {
     if (claimedBytes) {
-      claimWarn.textContent = "Local retry: this download has been used and is held in this tab. Keep this tab open to finish.";
+      claimWarn.textContent = "Already downloaded and held in this tab. Keep this tab open to finish unlocking locally.";
     } else if (claimUncertain) {
       claimWarn.textContent = "Uncertain outcome: check availability on the server before requesting another download.";
     } else {
       claimWarn.textContent = meta.burnAfterRead
-        ? "Untouched one-read link: clicking Use my one download spends the only download on the server."
-        : `Untouched timed link: opening uses 1 download${Number.isInteger(meta.remainingDownloads) ? ` (${meta.remainingDownloads} left)` : ""}.`;
+        ? "Preview only: nothing has been spent yet. Clicking Use my one download spends the only download on the server."
+        : `Preview only: opening uses 1 download${Number.isInteger(meta.remainingDownloads) ? ` (${meta.remainingDownloads} left)` : ""}.`;
     }
   }
 
@@ -517,8 +517,8 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
       } else if (claimedBytes && claimedBurned) {
         heldNotice.hidden = false;
         errLine.textContent = /incorrect passphrase|wrong password/i.test(rawMsg)
-          ? "Wrong password or key. You can safely retry in this tab. Keep it open."
-          : rawMsg + " Keep this tab open to retry locally.";
+          ? "Wrong password or key. It is safe to try again in this tab; keep it open."
+          : rawMsg + " Keep this tab open to try again locally.";
         if (!passWrap.hidden) { passInput.focus(); passInput.select(); }
       } else {
         errLine.textContent = rawMsg;
@@ -543,8 +543,8 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
 
   const sizeLabel = formatBytes(meta.sizeBytes || 0);
   const humanSummary = meta.burnAfterRead
-    ? `Locked on their device (${sizeLabel}). Opening uses the only download, even if a transfer failure after the server accepts the request interrupts delivery or you cannot unlock it. Expires ${new Date(meta.expiresAt).toLocaleString()}.`
-    : `Locked on their device (${sizeLabel}). Available until ${new Date(meta.expiresAt).toLocaleString()}.${Number.isInteger(meta.remainingDownloads) ? " Downloads left: " + meta.remainingDownloads + "." : ""}`;
+    ? `Encrypted on the sender's device (${sizeLabel}). Opening spends the only download on the server, even if a connection drop interrupts transfer or you cannot unlock it. Expires ${new Date(meta.expiresAt).toLocaleString()}.`
+    : `Encrypted on the sender's device (${sizeLabel}). Available until ${new Date(meta.expiresAt).toLocaleString()}.${Number.isInteger(meta.remainingDownloads) ? " Downloads left: " + meta.remainingDownloads + "." : ""}`;
 
   const verifyDetails = expectedSha
     ? el("details", { class: "quiet-details" },
@@ -637,7 +637,7 @@ function showDecrypted(mount, envelope, { burned, expiresAt, sha256, wireBytes =
   const statusPill = offlineLabel
     ? el("span", { class: "pill-verd" }, el("span", { class: "dot-verd", "aria-hidden": "true" }), el("span", { text: offlineLabel }))
     : burned
-    ? el("span", { class: "pill-burn" }, el("span", { class: "dot-burn", "aria-hidden": "true" }), el("span", { text: "This download has been used. Keep this tab open to finish. Server cleanup is queued." }))
+    ? el("span", { class: "pill-burn" }, el("span", { class: "dot-burn", "aria-hidden": "true" }), el("span", { text: "This download has been used. Keep this tab open to finish. Server deletion is queued." }))
     : el("span", { class: "pill-verd" }, el("span", { class: "dot-verd", "aria-hidden": "true" }), el("span", { text: `Unlocked locally. Expires ${new Date(expiresAt).toLocaleString()}.` }));
 
   const pills = el("div", { class: "seal-pills" }, statusPill);
@@ -645,7 +645,7 @@ function showDecrypted(mount, envelope, { burned, expiresAt, sha256, wireBytes =
 
   if (verifiedSender?.verified) {
     const sigTitle = verifiedSender.pqSigned
-      ? `Verified sender · Quantum-proof signature${verifiedSender.recipientBound ? " (bound to this recipient)" : ""}`
+      ? `Verified sender · Post-quantum signature${verifiedSender.recipientBound ? " (bound to this recipient)" : ""}`
       : `Verified sender${verifiedSender.recipientBound ? " (bound to this recipient)" : ""}`;
     content.append(
       el("div", { class: "safety-box" },
@@ -724,7 +724,7 @@ function showDecrypted(mount, envelope, { burned, expiresAt, sha256, wireBytes =
         }
       },
     });
-    actionsLeft.append(cpBtn, el("label", { class: "clip-toggle caption" }, remindChk, el("span", { text: "Remind me to clear the clipboard after copying (60s)" })), reminder);
+    actionsLeft.append(cpBtn, el("label", { class: "clip-toggle caption" }, remindChk, el("span", { text: "Remind me to clear clipboard after copying (60s)" })), reminder);
   }
   if (wireBytes) {
     actionsLeft.append(el("button", {
@@ -951,7 +951,7 @@ export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, ini
 
   const dropArea = el("div", { class: "panel-card" },
     el("strong", { class: "card-h", text: "Open a saved offline file" }),
-    el("p", { class: "caption", text: "Works in Airplane Mode with any saved offline file." }),
+    el("p", { class: "caption", text: "Works in Airplane Mode with any saved .html, .bne2, or .pivault file." }),
     el("div", { class: "row" }, fileIn, fileBtn, fileLbl),
     htmlSecIn, pqBox, fileErr,
     el("div", { class: "row" }, unlockBtn)
@@ -1002,7 +1002,7 @@ export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, ini
     }
   });
   const shamirPanel = el("div", { class: "sub-panel", hidden: true },
-    el("p", { class: "body-muted", text: "Reassemble a secret that was split across multiple people or devices. Everything stays strictly inside your browser." }),
+    el("p", { class: "body-muted", text: "Combine pieces from a key that was split across people or devices. Everything stays inside your browser." }),
     kind, shamirText, shamirErr, el("div", { class: "row" }, shamirBtn), shamirOut
   );
 
@@ -1017,7 +1017,7 @@ export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, ini
   );
 
   const tabLink = el("button", { type: "button", class: "sub-tab is-on", role: "tab", "aria-selected": "true", text: "Link or saved file" });
-  const tabShamir = el("button", { type: "button", class: "sub-tab", role: "tab", "aria-selected": "false", text: "Unlock with split key pieces" });
+  const tabShamir = el("button", { type: "button", class: "sub-tab", role: "tab", "aria-selected": "false", text: "Reassemble split key" });
   const setOpenSub = (isShamir) => {
     mainPanel.hidden = isShamir;
     shamirPanel.hidden = !isShamir;
@@ -1032,7 +1032,7 @@ export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, ini
   mount.append(
     el("div", { class: "purpose" },
       el("h1", { class: "purpose-title", text: "Open a private drop" }),
-      el("p", { class: "purpose-sub", text: "Everything unlocks strictly inside your browser. The secret key is cleared from your address bar right away." })
+      el("p", { class: "purpose-sub", text: "Everything unlocks inside your browser. Any key in a link is removed from your address bar right away." })
     ),
     el("div", { class: "sub-tabs", role: "tablist" }, tabLink, tabShamir),
     mainPanel,

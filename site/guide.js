@@ -1,5 +1,5 @@
-// Lazy-loaded Method room (centered 640px archival panel over floating drifting seeds)
-// 3 instant zero-scroll sub-tabs: Math · Compare · Local & Agents
+// Lazy-loaded Method room & About brave.new dialog
+// 3 instant zero-scroll sub-tabs: Modes & Math · Boundaries · Local & Agents
 
 function el(tag, attrs = {}, ...children) {
   const n = document.createElement(tag);
@@ -13,21 +13,94 @@ function el(tag, attrs = {}, ...children) {
   return n;
 }
 
+export function renderAboutDialog(body) {
+  if (!body || body.dataset.loaded === "1") return;
+  body.dataset.loaded = "1";
+  body.textContent = "";
+
+  body.append(
+    el("p", {
+      class: "about-lead",
+      text: "brave.new is a simple way to hand someone a private note or file, like passing a sealed envelope across a table. Your browser locks everything on your own device before anything leaves. No accounts, no installs, no tracking.",
+    }),
+    el("section", { class: "about-sec" },
+      el("h3", { class: "about-h", text: "Why it exists" }),
+      el("p", {
+        class: "about-p",
+        text: "Everyday private things (passwords, legal papers, tax records, medical files, family documents) should not sit unencrypted forever in email threads, chat logs, or corporate clouds. Protecting them should not require signing up for accounts, installing apps, or trusting whoever runs the server. Strong, future-proof privacy should feel effortless.",
+      })
+    ),
+    el("section", { class: "about-sec" },
+      el("h3", { class: "about-h", text: "Where your files are stored" }),
+      el("div", { class: "about-list" },
+        el("div", { class: "about-item" },
+          el("strong", { text: "1. Hosted links (Send)" }),
+          el("p", {},
+            "Your browser encrypts your note or file on your device first. Only unreadable encrypted bytes are stored temporarily on Cloudflare's edge storage (R2 and Durable Objects), with no account, no filename, and no unlock key. The key lives strictly after the ",
+            el("code", { text: "#" }),
+            " in your link, which browsers never send to servers. By default, the server deletes the encrypted file right after the first download, when its timer expires, or the instant you withdraw it. To be completely honest about network metadata: Cloudflare still briefly sees your IP address, the approximate padded size bucket, and when a link is opened."
+          )
+        ),
+        el("div", { class: "about-item" },
+          el("strong", { text: "2. Save offline (.html / .pivault)" }),
+          el("p", {
+            text: "Stored nowhere online. Saved directly onto your own device as a self-contained file with zero network traffic.",
+          })
+        ),
+        el("div", { class: "about-item" },
+          el("strong", { text: "3. Direct device-to-device (P2P)" }),
+          el("p", {
+            text: "Streamed straight from your browser to the recipient's browser over an encrypted WebRTC tunnel. The server only passes the brief encrypted pairing signal and never touches your file. Honest caveat: WebRTC exposes IP addresses to the connected peer and STUN server.",
+          })
+        ),
+        el("div", { class: "about-item" },
+          el("strong", { text: "4. Receiving address (/to/)" }),
+          el("p", {},
+            "Senders lock files specifically to your public keys and store only the encrypted bytes in a temporary Cloudflare inbox. Only your saved private key file (",
+            el("code", { text: ".sec" }),
+            " or recovery sheet) or one-time keys backup (",
+            el("code", { text: ".json" }),
+            ") can unlock them."
+          )
+        )
+      )
+    ),
+    el("section", { class: "about-sec" },
+      el("h3", { class: "about-h", text: "You do not have to take our word for it" }),
+      el("p", {
+        class: "about-p",
+        text: "brave.new is free and open source under the MIT license, with zero accounts, ads, or analytics. Open the Verify tab at any time to check every file served to your browser against its published SHA-256 fingerprint, run 10 live encryption tests locally, and cross-check the release record out of band via DNSSEC.",
+      })
+    ),
+    el("div", { class: "about-foot" },
+      el("span", {},
+        "Made by ",
+        el("a", { href: "https://jhertner.com", target: "_blank", rel: "noopener", class: "inline-link", text: "Jonas Hertner" })
+      ),
+      el("span", { class: "about-foot-links" },
+        el("a", { href: "https://github.com/jonashertner/brave-new", target: "_blank", rel: "noopener", class: "inline-link", text: "MIT open source" }),
+        el("span", { "aria-hidden": "true", text: "·" }),
+        el("a", { href: "/brave-new-local.html", download: "brave-new-local.html", class: "inline-link", text: "Offline app" })
+      )
+    )
+  );
+}
+
 const MODE_DECISION_ROWS = [
-  ["One-read link", "Encrypted ciphertext up to 50 MB", "Anyone with full link (+ password if set); 1 download attempt; keep your original"],
-  ["Timed link (1h / 24h / 7d)", "Encrypted ciphertext up to 50 MB", "Anyone with full link (+ password if set); up to 50 downloads; creator can withdraw"],
-  ["Offline .html file", "Nothing leaves this device", "Anyone with the saved .html file plus the separate unlock code or password"],
-  ["Receiving link (/to/)", "5-family PQ ciphertext up to 50 MB (or saved .pivault)", "Only the recipient's private key (.sec / sheet for timed & .pivault; device or .json backup for 1-read)"],
-  ["Direct transfer (/p/)", "Encrypted signaling only; file bytes travel peer-to-peer", "Anyone with #p2p link while sender tab stays open; supports >50 MB; no sender signatures"],
+  ["One-read link", "Encrypted bytes up to 50 MB", "Anyone with the full link (+ password if set); 1 download attempt; keep your original"],
+  ["Timed link (1h / 24h / 7d)", "Encrypted bytes up to 50 MB", "Anyone with the full link (+ password if set); up to 50 downloads; sender can withdraw anytime"],
+  ["Offline .html file", "Nothing leaves your device", "Anyone with the saved .html file plus the separate unlock code or password"],
+  ["Receiving link (/to/)", "5-family post-quantum bytes up to 50 MB (or local .pivault)", "Only your private key (.sec or sheet for timed & .pivault; setup browser or .json backup for 1-open)"],
+  ["Direct transfer (/p/)", "Encrypted pairing signal only; file streams browser-to-browser", "Anyone with the #p2p link while sender tab stays open; no 50 MB cap; no sender signatures"],
 ];
 
 const BOUNDARY_ROWS = [
-  ["Encryption & key custody", "XChaCha20 + AES-256-GCM + SHA-512^SHA3-512 + Argon2id; #fragment key never sent in HTTP", "Anyone who receives the full link can open it unless a password or /to/ recipient key is used"],
-  ["Size & commitment", "CMT-4 key commitment + 256 B short-note floor (343 B fixed short drop)", "Larger files still reveal approximate size; keep originals until recipient confirms recovery"],
-  ["One-read link lifecycle", "Preview-safe metadata + single server claim + same-tab password retry + retraction", "A network drop after server commit can still spend the one download; R2 purge runs asynchronously with alarm retry"],
-  ["Receiving links (/to/)", "5-family PQ (X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344) + 32 one-time keys", "Back up both the permanent .sec / sheet AND one-time .json keys before sharing your address"],
-  ["Direct transfer (/p/)", "Encrypted server signaling to pair + BNE2-STREAM + CMT-4 (file bytes bypass server)", "WebRTC exposes peer IPs to the connected peer and STUN server; use standard /s/ or offline .html for Tor IP privacy"],
-  ["Code verification", "Fresh SHA-256 manifest checks + 10 local crypto self-tests + dual-DoH DNSSEC check", "A compromised browser, extension, or unverified server JS cannot be defeated by in-page checks alone; verify out of band"],
+  ["Encryption & key custody", "XChaCha20 + AES-256-GCM + SHA-512^SHA3-512 + Argon2id; #fragment key never sent over HTTP", "Anyone holding the full link can open it unless you add a password or send to a /to/ address"],
+  ["Size & tampering", "CMT-4 key commitment + 256 B floor for short notes (343 B fixed encrypted drop)", "Larger files still reveal approximate size; keep originals until the recipient confirms receipt"],
+  ["One-read lifecycle", "Preview-safe metadata + single server claim + in-tab password retry + instant withdrawal", "A dropped connection after server commit can still spend the single download; R2 cleanup runs asynchronously with alarm retry"],
+  ["Receiving links (/to/)", "5-family post-quantum suite (X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344) + 32 one-time keys", "Back up both your permanent .sec / recovery sheet AND your one-time .json file before sharing your address"],
+  ["Direct transfer (/p/)", "Encrypted server pairing + BNE2-STREAM + CMT-4 (file bytes bypass the server)", "WebRTC exposes IP addresses to the connected peer and STUN server; use standard /s/ links or offline .html for Tor IP privacy"],
+  ["Code verification", "Fresh SHA-256 check of all 45 files + 10 local crypto tests + dual-DoH DNSSEC check", "In-page checks cannot defeat a compromised browser, extension, or altered server JS; verify out of band"],
 ];
 
 function makeCopyBtn(text, label = "Copy") {
@@ -62,38 +135,42 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
       el("li", {},
         el("span", { class: "step-idx mono", text: "01" }),
         el("div", {},
-          el("h3", { text: "Standard links use two independent ciphers by default" }),
+          el("h3", { text: "Standard links lock with two independent ciphers by default" }),
           el("p", {},
-            "A standard link or offline ",
+            "Every standard link and offline ",
             el("code", { text: ".html" }),
-            " file uses padding. Short notes share a 256-byte plaintext floor, while larger files still reveal their approximate size. The default uses 64 KiB frames with ",
+            " file pads short notes to a 256-byte floor so short messages look alike (larger files still show approximate size). Data is split into 64 KiB authenticated chunks locked with ",
             el("code", { text: "XChaCha20 + AES-256-GCM" }),
-            " and a 512-bit dual hash (",
+            ", keyed with a 512-bit dual hash (",
             el("code", { text: "SHA-512^SHA3-512" }),
-            ") with ",
+            ") and ",
             el("code", { text: "CMT-4" }),
-            " key commitment. Password protection uses ",
+            " key commitment so no key can unlock two different messages. Optional passwords use ",
             el("code", { text: "Argon2id" }),
-            "."
+            " to slow down guessing."
           )
         )
       ),
       el("li", {},
         el("span", { class: "step-idx mono", text: "02" }),
         el("div", {},
-          el("h3", { text: "Which key opens a receiving-link delivery?" }),
+          el("h3", { text: "Which key opens a receiving-link (/to/) delivery?" }),
           el("p", {},
-            "A new ",
+            "Every ",
             el("code", { text: "/to/" }),
-            " receiving link combines five algorithms (",
+            " receiving link combines five independent algorithms (",
             el("code", { text: "X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344-SHAKE" }),
-            "). Hosted one-read sends use one of up to ",
+            "), so all five would have to fail at once. Hosted 1-open deliveries consume one of ",
             el("code", { text: "32" }),
-            " one-time keys when available, which require the original device or the separate one-time keys backup (.json). Timed links and saved ",
+            " single-use keys when available; opening them on another device requires your separate one-time keys backup (",
+            el("code", { text: ".json" }),
+            "). Timed links and saved ",
             el("code", { text: ".pivault" }),
-            " files use your permanent key (.sec or recovery sheet). The ",
+            " files use your permanent key (",
+            el("code", { text: ".sec" }),
+            " or recovery sheet). Our ",
             el("a", { href: "/proofs", class: "inline-link", text: "Lean proofs" }),
-            " cover selected protocol properties; browser and server code require separate testing."
+            " check selected protocol properties; browser and server code are verified separately by tests."
           )
         )
       )
@@ -109,7 +186,7 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
     cmpTbl,
     el("p", { class: "guide-note" },
       el("strong", { text: "Service metadata & retention: " }),
-      "Hosted drops expose request timing, opaque IDs, ciphertext byte size, expiry policy, and hashed IP rate-limit counters to the Worker. Error logs redact dynamic IDs into route templates (/:id). Recipients can still copy or photograph opened content."
+      "Hosted drops reveal request timing, opaque random IDs, encrypted byte size, expiry policy, and hashed IP rate-limit counters to Cloudflare Workers. Server error logs redact dynamic IDs into route templates (/:id). Once decrypted, a recipient can always copy or photograph the contents."
     )
   );
 
@@ -144,7 +221,7 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
   const hasShareTargetHint = typeof navigator !== "undefined" && /Android|Chrome|Chromium|Edg/i.test(navigator.userAgent || "") && !/Safari/i.test((navigator.userAgent || "").replace(/Chrome|Chromium|Edg/gi, ""));
 
   const paneLocal = el("div", { class: "method-pane", hidden: true },
-    el("p", { class: "body-muted", text: "Run air-gapped with brave-new-local.html (connect-src 'none'), automate with zero-dep brave-cli.mjs (verify release provenance first), or wire AI agents via 12 local stdio MCP tools and opaque-ID-only remote POST /mcp." }),
+    el("p", { class: "body-muted", text: "Work completely air-gapped with brave-new-local.html (connect-src 'none'), script transfers with zero-dependency brave-cli.mjs (verify the release first), or connect AI agents via 12 local stdio MCP tools and opaque-ID-only remote POST /mcp." }),
     el("div", { class: "cmd-row" }, el("code", { class: "mono", text: verifyCmd }), makeCopyBtn(verifyCmd)),
     el("div", { class: "cmd-row" }, el("code", { class: "mono", text: sendCmd }), makeCopyBtn(sendCmd)),
     el("div", { class: "cmd-row" }, el("code", { class: "mono", text: mcpCmd }), makeCopyBtn(mcpCmd)),
@@ -177,8 +254,8 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
         el("p", {
           class: "caption",
           text: hasShareTargetHint
-            ? "Installed app sharing: On supported Chromium browsers, installing brave.new adds it to the OS Share Sheet so the shared payload stays in the local Service Worker on this device until you click Seal."
-            : "Installed app sharing: OS Share Sheet integration requires a browser supporting Web Share Target (such as Android Chrome or desktop Chromium). On Safari/iOS/macOS, use the Finder Quick Action or Shortcuts shell command below.",
+            ? "Installed app sharing: On supported Chromium browsers, installing brave.new adds it to the OS Share Sheet. Shared items stay inside the local Service Worker on this device until you click Seal."
+            : "Installed app sharing: OS Share Sheet support requires a browser with Web Share Target (such as Android Chrome or desktop Chromium). On Safari/iOS/macOS, use the Finder Quick Action or Shortcuts command below.",
         }),
         el("p", { class: "caption", text: "macOS Finder Quick Action (Automator / Shortcuts -> Run Shell Script, pass input as arguments):" }),
         el("div", { class: "cmd-row" }, el("code", { class: "mono", text: macQuickActionCmd }), makeCopyBtn(macQuickActionCmd)),
@@ -221,7 +298,7 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
   mount.append(
     el("div", { class: "method-head" },
       el("div", {},
-        el("p", { class: "eyebrow mono", text: "Architecture · v1.0.0" }),
+        el("p", { class: "eyebrow mono", text: "Method · v1.0.1" }),
         el("h1", { class: "purpose-title", text: "How brave.new works" })
       )
     ),

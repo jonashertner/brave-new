@@ -56,6 +56,22 @@ async function sealSymmetricOffloaded(rawPlain, opts) {
   return bne2.sealSymmetric(rawPlain, opts);
 }
 
+export async function openAboutDialog($) {
+  const dlg = $("about-dialog");
+  const body = $("about-body");
+  if (!dlg || !body) return;
+  if (!dlg._wired) {
+    dlg._wired = true;
+    $("about-close")?.addEventListener("click", () => dlg.close());
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+    dlg.addEventListener("close", () => { const r = dlg._ret; dlg._ret = null; r?.focus?.(); });
+  }
+  const { renderAboutDialog } = await import("./guide.js");
+  renderAboutDialog(body);
+  dlg._ret = document.activeElement instanceof HTMLElement ? document.activeElement : $("about-btn");
+  if (!dlg.open) dlg.showModal();
+}
+
 export async function openWireProofModal(ciphertextBytes, meta = {}) {
   const dlg = document.getElementById("wire-proof-dialog");
   const body = document.getElementById("wire-proof-body");
@@ -66,22 +82,22 @@ export async function openWireProofModal(ciphertextBytes, meta = {}) {
 
   const pct = Math.min(100, Math.round((info.shannonBitsPerByte / 8) * 100));
   const kvPairs = [
-    ["Wire magic & version", `${info.protocol} v${info.version} · flags ${info.flagsHex}`],
-    ["Cipher & KDF", info.kdf],
+    ["Format & version", `${info.protocol} v${info.version} · flags ${info.flagsHex}`],
+    ["Encryption & lock", info.kdf],
     [
-      "Size-hiding padding",
+      "Padded size",
       info.originalBytes !== null && info.paddedBytes !== null
-        ? `Hidden size: ${bne2.formatBytes(info.paddedBytes)} (from ${bne2.formatBytes(info.originalBytes)} · ${bne2.formatBytes(info.ciphertextBytes)} on wire)`
+        ? `Padded to ${bne2.formatBytes(info.paddedBytes)} (original ${bne2.formatBytes(info.originalBytes)} · ${bne2.formatBytes(info.ciphertextBytes)} encrypted)`
         : `${bne2.formatBytes(info.ciphertextBytes)} (${info.ciphertextBytes} B total)`,
     ],
-    ["Chunk framing", `${info.chunks} x ${bne2.formatBytes(info.chunkSize)} authenticated frames`],
-    ["Measured entropy", `${info.shannonBitsPerByte} bits/byte (max 8.0000 · ${info.distinctBytes}/256 byte values)`],
+    ["Authenticated chunks", `${info.chunks} x ${bne2.formatBytes(info.chunkSize)} authenticated chunks`],
+    ["Randomness (entropy)", `${info.shannonBitsPerByte} bits/byte (max 8.0000 · ${info.distinctBytes}/256 byte values)`],
   ];
-  if (info.rtagHex) kvPairs.push(["Blinded rtag (32 B)", info.rtagHex]);
-  if (info.saltHex) kvPairs.push(["Salt & nonce prefix", info.noncePrefixHex ? `${info.saltHex} · ${info.noncePrefixHex}` : info.saltHex]);
-  if (info.cmt4Hex) kvPairs.push(["CMT-4 commitment (32 B)", info.cmt4Hex]);
-  if (meta.ciphertextSha256) kvPairs.push(["Ciphertext SHA-256", meta.ciphertextSha256]);
-  if (meta.endpoint) kvPairs.push(["Transport boundary", meta.endpoint]);
+  if (info.rtagHex) kvPairs.push(["Blinded recipient tag", info.rtagHex]);
+  if (info.saltHex) kvPairs.push(["Random salt & nonce", info.noncePrefixHex ? `${info.saltHex} · ${info.noncePrefixHex}` : info.saltHex]);
+  if (info.cmt4Hex) kvPairs.push(["Key commitment (CMT-4)", info.cmt4Hex]);
+  if (meta.ciphertextSha256) kvPairs.push(["Encrypted SHA-256", meta.ciphertextSha256]);
+  if (meta.endpoint) kvPairs.push(["Destination", meta.endpoint]);
 
   const dl = el("dl", { class: "kv" });
   for (const [k, v] of kvPairs) dl.append(el("dt", { text: k }), el("dd", { text: v }));
@@ -99,18 +115,18 @@ export async function openWireProofModal(ciphertextBytes, meta = {}) {
 
   body.append(
     el("div", { class: "proof-col is-local" },
-      el("span", { class: "proof-title is-jade", text: "Local ciphertext inspection" }),
-      el("p", { class: "caption", text: "Measured on the encrypted buffer prepared in this tab (header, padding bucket, and byte distribution). This inspector examines only the local buffer; it does not monitor all browser or OS network traffic." }),
+      el("span", { class: "proof-title is-jade", text: "Local encrypted payload check" }),
+      el("p", { class: "caption", text: "Measured directly on the encrypted bytes prepared in this tab before anything is sent. This inspects only the local payload; it does not monitor other browser or OS traffic." }),
       meta.keyDisplay ? el("div", { class: "shield-box", text: `Local key: ${meta.keyDisplay}` }) : null
     ),
     el("div", { class: "proof-col" },
-      el("span", { class: "proof-title", text: "Ciphertext buffer telemetry" }),
+      el("span", { class: "proof-title", text: "Encrypted payload details" }),
       dl,
-      el("p", { class: "caption", text: "Buffer byte entropy (values near 8.0 bits/byte are expected for encrypted bytes)." }),
+      el("p", { class: "caption", text: "Byte randomness: properly encrypted bytes look indistinguishable from random noise (near 8.0 bits/byte)." }),
       barSvg
     ),
     el("div", { class: "proof-col" },
-      el("span", { class: "proof-title", text: "First 64 wire bytes (hex)" }),
+      el("span", { class: "proof-title", text: "First 64 encrypted bytes (hex)" }),
       el("pre", { class: "hex-box", text: info.first64Hex })
     )
   );
@@ -173,7 +189,7 @@ function wireSealedOnce($, st, onNewDrop) {
     $("sealed-state").innerHTML =
       '<div class="seal-top">' +
         '<div class="seal-lead">' +
-          '<div id="seal-stamp-slot" class="seal-slot" title="Unique visual seal derived from this drop\x27s math. It changes for every drop and opens when read."></div>' +
+          '<div id="seal-stamp-slot" class="seal-slot" title="Unique visual seal derived from this drop\x27s encrypted fingerprint. Changes for every drop and opens when read."></div>' +
           '<div class="seal-copy">' +
             '<h2 id="sealed-heading" class="disp-h">Sealed on your device.</h2>' +
             '<p id="sealed-summary" class="body-muted"></p>' +
@@ -212,7 +228,7 @@ function wireSealedOnce($, st, onNewDrop) {
         '</button>' +
       '</div>' +
       '<div class="clip-row">' +
-        '<label class="clip-toggle"><input type="checkbox" id="remind-clip"><span>Remind me to clear the clipboard after copying (60s)</span></label>' +
+        '<label class="clip-toggle"><input type="checkbox" id="remind-clip"><span>Remind me to clear clipboard after copying (60s)</span></label>' +
         '<div class="row">' +
           '<span id="clip-countdown" role="status" hidden></span>' +
           '<button type="button" id="two-ch-quick-btn" class="link-btn" hidden>Send link &amp; code separately</button>' +
@@ -222,19 +238,19 @@ function wireSealedOnce($, st, onNewDrop) {
       '<p id="offline-key-note" class="note-callout" hidden></p>' +
       '<div id="qr-panel" class="qr-panel" hidden>' +
         '<button type="button" id="qr-wrap" class="qr-box" aria-label="Enlarge QR"></button>' +
-        '<div class="stack"><strong class="label-sm">Scan with phone</strong><span class="caption">Tap to enlarge. The secret key goes straight to the camera.</span></div>' +
+        '<div class="stack"><strong class="label-sm">Scan with phone</strong><span class="caption">Tap to enlarge. The unlock key goes straight to the camera.</span></div>' +
       '</div>' +
       '<div id="shamir-drawer" class="shamir-drawer" hidden></div>' +
       '<div id="cli-drawer" class="cli-drawer" hidden></div>' +
       '<div class="sealed-foot">' +
-        '<button type="button" id="burn-now-btn" class="btn-burn-soft" hidden data-brave-action="burn-now">Burn now</button>' +
+        '<button type="button" id="burn-now-btn" class="btn-burn-soft" hidden data-brave-action="burn-now">Withdraw link</button>' +
         '<button type="button" id="new-drop-btn" class="btn-outline btn-sm" data-brave-action="new-envelope">Seal another</button>' +
       '</div>';
   }
   if (!$("cli-open-cmd")) {
     $("cli-drawer").innerHTML =
       '<div class="cli-row"><span class="cli-lbl">Open from terminal</span><code id="cli-open-cmd" class="cli-code"></code><button type="button" id="cli-copy-open" class="quiet-btn mono">Copy</button></div>' +
-      '<div id="cli-meta-row" class="cli-row"><span class="cli-lbl">Check status without opening</span><code id="cli-meta-cmd" class="cli-code"></code><button type="button" id="cli-copy-meta" class="quiet-btn mono">Copy</button></div>';
+      '<div id="cli-meta-row" class="cli-row"><span class="cli-lbl">Check status without opening (does not burn)</span><code id="cli-meta-cmd" class="cli-code"></code><button type="button" id="cli-copy-meta" class="quiet-btn mono">Copy</button></div>';
   }
   const on = (id, ev, fn) => $(id).addEventListener(ev, fn);
   if (onNewDrop) on("new-drop-btn", "click", () => { cancelClipboardTimer(); onNewDrop(); });
@@ -337,7 +353,7 @@ function wireSealedOnce($, st, onNewDrop) {
       clearReceiptSecrets($, st);
       if (sha) $("seal-stamp-slot").innerHTML = renderSealSvg(sha, { broken: true, tone: "burn" });
       $("sealed-heading").textContent = "Link withdrawn.";
-      $("sealed-summary").textContent = "This link no longer works. All local link, QR, split-piece, and terminal command copies have been cleared from this card. Anyone who already saved a copy can keep it.";
+      $("sealed-summary").textContent = "Deleted on the server; this link no longer works. All local copies of the link, QR, split pieces, and terminal commands have been cleared from this card. Anyone who already saved a copy keeps it.";
     } catch (e) {
       if (st.last === cur) {
         for (const [id, was] of prevDisabled) { if ($(id)) $(id).disabled = was; }
@@ -346,7 +362,7 @@ function wireSealedOnce($, st, onNewDrop) {
       }
     } finally {
       btn.disabled = false;
-      btn.textContent = "Burn now";
+      btn.textContent = "Withdraw link";
     }
   });
   on("backup-html-btn", "click", () => exportBackupHtml($, st, $("pass-input").value));
@@ -391,7 +407,7 @@ async function renderShamirSplit(drawer, keyBytes, { shareUrl = "", defaultTab =
   };
 
   const twoChWrap = el("div", { class: "two-ch-grid", hidden: true },
-    el("p", { class: "caption", text: "Send the link by email or chat, and send the short unlock code over a separate channel (text message or voice call)." }),
+    el("p", { class: "caption", text: "Send the link by email or chat, and send the unlock code over another channel (text or phone call). Neither works without the other." }),
     el("div", { class: "two-ch-box" },
       el("div", { class: "two-ch-head" },
         el("span", { class: "label-sm", text: "1. Link (safe for email or chat)" }),
@@ -409,13 +425,13 @@ async function renderShamirSplit(drawer, keyBytes, { shareUrl = "", defaultTab =
   );
 
   const ctrlRow = el("div", { class: "row", hidden: true },
-    el("span", { class: "caption", text: "Require any chosen number of pieces to unlock. Fewer pieces reveal nothing." }),
+    el("span", { class: "caption", text: "Choose how many pieces are needed to rebuild the key. Fewer pieces reveal nothing at all." }),
     kSel, nSel
   );
   const otpNote = el("p", {
     class: "caption",
     hidden: true,
-    text: "Pure 2-of-2 split (zero math assumptions, <= 4 KB). Either piece alone is pure random noise.",
+    text: "Pure 2-of-2 split (one-time pad, up to 4 KB). Relies on zero math assumptions; either piece alone is pure random noise.",
   });
   const listWrap = el("div", { class: "share-list", hidden: true });
 
@@ -555,17 +571,17 @@ export async function saveOfflineEnvelope($, st, rawPlain, pass, originalBytes =
   if (pass) {
     $("sealed-output").value = fn;
     $("copy-sealed-btn").hidden = true;
-    $("offline-key-note").textContent = "Confirm the file saved on your device and keep your original until the recipient confirms they can open it with the password.";
+    $("offline-key-note").textContent = "Check your downloads to confirm the file saved. Keep your original until the recipient confirms they can open it with the password.";
     $("offline-key-note").hidden = false;
     $("qr-toggle-btn").disabled = true;
-    $("sealed-summary").textContent = `Sealed locally (${bne2.formatBytes(sealed.ciphertext.byteLength)}) · Password required · Nothing uploaded`;
+    $("sealed-summary").textContent = `Encrypted locally (${bne2.formatBytes(sealed.ciphertext.byteLength)}) · Password required · Nothing uploaded`;
   } else {
     $("sealed-output").value = code;
     $("copy-sealed-btn").hidden = false;
     $("copy-sealed-btn").textContent = "Copy";
     $("copied-badge").hidden = !(await bne2.copyText(code));
-    $("sealed-summary").textContent = `Sealed locally (${bne2.formatBytes(sealed.ciphertext.byteLength)}) · Nothing uploaded · Confirm download saved`;
-    $("offline-key-note").textContent = "Save this unlock code separately from the .html file and confirm the recipient can open it before deleting your original.";
+    $("sealed-summary").textContent = `Encrypted locally (${bne2.formatBytes(sealed.ciphertext.byteLength)}) · Nothing uploaded · Confirm download saved`;
+    $("offline-key-note").textContent = "Keep this unlock code separate from the .html file. Confirm the recipient can open it before deleting your original.";
     $("offline-key-note").hidden = false;
     try {
       $("qr-wrap").innerHTML = (await import("./qr.js")).renderQrSvg(code);
@@ -642,8 +658,8 @@ export async function runSealFlow({ $, st, note, pass, runMode, showFb, signal =
       return { ok: false, aborted: true, error: "Operation cleared during upload." };
     }
     const msg = timedOut
-      ? "Upload timed out; whether the server accepted the encrypted drop is unknown. Your draft is still here. Save an offline .html file instead."
-      : "Connection failed before confirmation (upload outcome unknown). Your draft is still here. Save an offline .html file instead.";
+      ? "Upload timed out; the server may or may not have stored the encrypted drop. Your draft is still here. Save an offline .html file instead."
+      : "Connection dropped before confirmation, so upload status is unknown. Your draft is still here. Save an offline .html file instead.";
     showFb(msg, "Save offline");
     return { ok: false, error: msg, status: 0, outcome: "unknown", fallbackOffered: true, mode: activeMode };
   } finally {
@@ -670,7 +686,7 @@ export async function runSealFlow({ $, st, note, pass, runMode, showFb, signal =
     sealed.keyBytes?.fill(0);
     rawPlain.fill(0);
     if (res.status >= 500 || res.status === 429) {
-      const msg = `Upload rejected by server (${body.error || `HTTP ${res.status}`}). Your draft is still here. Save an offline .html file instead.`;
+      const msg = `Server rejected the upload (${body.error || `HTTP ${res.status}`}). Nothing was stored. Your draft is still here, or save an offline .html file.`;
       showFb(msg, "Save offline");
       return { ok: false, error: msg, status: res.status, outcome: "rejected", fallbackOffered: true, mode: activeMode };
     }
@@ -698,9 +714,9 @@ export async function runSealFlow({ $, st, note, pass, runMode, showFb, signal =
   $("sealed-output").value = url;
   $("offline-key-note").hidden = true;
 
-  const when = activeMode === "burn" ? "One download attempt. Keep a copy until receipt is confirmed." : activeMode === "1h" ? "Expires in 1 hour" : activeMode === "7d" ? "Expires in 7 days" : "Expires in 24 hours";
+  const when = activeMode === "burn" ? "One download attempt (keep a copy until confirmed)" : activeMode === "1h" ? "Expires in 1 hour (up to 50 downloads)" : activeMode === "7d" ? "Expires in 7 days (up to 50 downloads)" : "Expires in 24 hours (up to 50 downloads)";
   const extra = pass ? " · Password required" : "";
-  $("sealed-summary").textContent = `The link includes the key · ${when}${extra}`;
+  $("sealed-summary").textContent = `Full link holds the unlock key · ${when}${extra}`;
   $("copied-badge").hidden = !(await bne2.copyText(url));
   try {
     $("qr-wrap").innerHTML = (await import("./qr.js")).renderQrSvg(url);
@@ -723,7 +739,7 @@ export async function exportBackupHtml($, st, pass) {
   bne2.triggerDownload(ENC.encode(buildOfflineHtml(bk.ciphertext, { hasPassphrase: Boolean(pass), sealHex: bk.ciphertextSha256 })), `brave-backup-${new Date().toISOString().slice(0, 10)}.html`, "text/html;charset=utf-8");
   bk.ciphertext.fill(0);
   if (!pass) {
-    $("offline-key-note").textContent = "Keep your complete link. Open the backup file and paste that link to unlock it.";
+    $("offline-key-note").textContent = "Keep your full link. Open the backup .html file and paste that link to unlock it offline.";
     $("offline-key-note").hidden = false;
   }
 }
