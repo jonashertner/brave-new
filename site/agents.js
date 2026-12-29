@@ -1,6 +1,6 @@
 /**
  * Lazy-loaded Verify console:
- *   - Live SHA-256 manifest verification across all 45 shipped assets
+ *   - Live SHA-256 manifest verification across all 47 shipped assets
  *   - 10-check live cryptographic self-test (Padme, BNE2 CMT-4, tamper, Crockford + GF(256) Shamir + 2-of-2 OTP,
  *     RFC 9106 Argon2id + PBKDF2, Deterministic i64 WASM vs JS parity, Dual-Cipher XChaCha20 + AES-256-GCM +
  *     SHA-512^SHA3-512, RFC 7748 X448 + 4-Family PIVAULT2 + PIVAULT1, 5-Family Sovereign PIVAULT2 + FrodoKEM-1344,
@@ -33,6 +33,8 @@ export const LIVE_VERIFY_FILES = [
   "/views.css",
   "/app.js",
   "/guide.js",
+  "/files.js",
+  "/bravefs-browser.js",
   "/seal-art.js",
   "/seal-flow.js",
   "/bne2.js",
@@ -718,6 +720,7 @@ export async function mountAgentsConsole(mount) {
     el("div", { class: "endpoint-grid" },
       el("a", { href: "/spec/bne2", class: "endpoint-pill", text: "/spec/bne2" }),
       el("a", { href: "/spec/pivault2", class: "endpoint-pill", text: "/spec/pivault2" }),
+      el("a", { href: "/spec/bravefs", class: "endpoint-pill", text: "/spec/bravefs" }),
       el("a", { href: "/spec/agility", class: "endpoint-pill", text: "/spec/agility" }),
       el("a", { href: "/spec/test-vectors", class: "endpoint-pill", text: "/spec/test-vectors" }),
       el("a", { href: "/proofs", class: "endpoint-pill", text: "/proofs" }),

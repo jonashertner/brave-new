@@ -7,9 +7,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>brave.new</title>
-<meta name="description" content="Private by math. Send a private note or file. Seal any file or note inside your browser. The key lives only in your link, never on our servers.">
+<meta name="description" content="Private by math. Send a private note or file. Private file system, one-read links, and offline files.">
 <meta property="og:title" content="brave.new">
-<meta property="og:description" content="Private by math. Send a private note or file. Seal any file or note inside your browser.">
+<meta property="og:description" content="Private by math. Send a private note or file.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://brave.new/">
 <meta property="og:image" content="https://brave.new/og.jpg">
@@ -21,7 +21,7 @@
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="/styles.css" integrity="sha256-NIR515PsjNJDVbuKDKj96gEfXXFh/u5sum6s2oSsDd0=">
+<link rel="stylesheet" href="/styles.css" integrity="sha256-K8FUwKnCy+ooG8WPz1hMKX0kU8otBE9+eZ7QCI1OlI8=">
 </head>
 <body>
 <a href="#note-input" class="skip-link">Skip to composer</a>
@@ -38,6 +38,7 @@
 <button type="button" id="tab-send" class="seg-btn is-on" role="tab" aria-selected="true" data-room-tab="send" data-brave-view="seal">Send</button>
 <button type="button" id="tab-open" class="seg-btn" role="tab" aria-selected="false" data-room-tab="open" data-brave-view="open">Open</button>
 <button type="button" id="tab-receive" class="seg-btn" role="tab" aria-selected="false" data-room-tab="receive" data-brave-view="receive">Receive</button>
+<button type="button" id="tab-files" class="seg-btn" role="tab" aria-selected="false" data-room-tab="files" data-brave-view="files">Files</button>
 </nav>
 <div class="top-right">
 <nav class="util-nav" role="tablist" aria-label="Verification and method">
@@ -51,8 +52,8 @@
 <main class="stage-main">
 <section id="view-send" class="room-col" data-brave-view-panel="seal">
 <div id="hero-copy" class="hero-copy">
-<h1 class="hero-title">Private by math.<br>Send a private note or file.</h1>
-<p class="hero-sub">Seal any file or note inside your browser. Only unreadable bytes leave your device; the unlock key stays in your link.</p>
+<h1 class="hero-title">Private by math.</h1>
+<p class="hero-sub">Send a private note or file.</p>
 </div>
 <div id="composer-state" class="paper-card composer-plate">
 <div id="scratchpad" class="chamber">
@@ -114,10 +115,11 @@
 <div id="fallback-box" role="status" class="alert-soft" hidden><span id="fallback-msg"></span><button type="button" id="fallback-btn" class="btn-outline btn-sm">Save offline</button></div>
 <div id="sealed-state" class="paper-card sealed-card" hidden data-brave-output="sealed"></div>
 </section>
-<section id="view-open" class="room-col" hidden data-brave-view-panel="open"><div id="open-mount" class="paper-card pad-card"><p class="body-muted">Checking drop...</p></div></section>
-<section id="view-receive" class="room-col" hidden data-brave-view-panel="receive"><div id="receive-mount" class="paper-card pad-card"><p class="body-muted">Loading receive view...</p></div></section>
-<section id="view-verify" class="room-col" hidden data-brave-view-panel="agents"><div id="verify-mount" class="paper-card pad-card"><p class="body-muted">Loading verifier...</p></div></section>
-<section id="view-method" class="room-method" hidden data-brave-view-panel="method"><div id="method-mount" class="paper-card method-card"><p class="body-muted">Loading method...</p></div></section>
+<section id="view-open" class="room-col" hidden data-brave-view-panel="open"><div id="open-mount" class="paper-card pad-card"><p class="body-muted">Loading...</p></div></section>
+<section id="view-receive" class="room-col" hidden data-brave-view-panel="receive"><div id="receive-mount" class="paper-card pad-card"><p class="body-muted">Loading...</p></div></section>
+<section id="view-files" class="room-col" hidden data-brave-view-panel="files"><div id="files-mount" class="paper-card pad-card"><p class="body-muted">Loading...</p></div></section>
+<section id="view-verify" class="room-col" hidden data-brave-view-panel="agents"><div id="verify-mount" class="paper-card pad-card"><p class="body-muted">Loading...</p></div></section>
+<section id="view-method" class="room-method" hidden data-brave-view-panel="method"><div id="method-mount" class="paper-card method-card"><p class="body-muted">Loading...</p></div></section>
 </main>
 <footer class="foot"><div class="foot-inner">
 <button type="button" id="about-btn" class="foot-by foot-btn" aria-haspopup="dialog" aria-controls="about-dialog">About brave.new</button>
@@ -127,6 +129,6 @@
 <dialog id="wire-proof-dialog" class="modal" aria-labelledby="wire-proof-title"><div class="modal-head"><h2 id="wire-proof-title" class="modal-title">Encryption &amp; wire proof</h2><button type="button" id="wire-proof-close" class="icon-btn" aria-label="Close">×</button></div><div id="wire-proof-body" class="modal-body"></div></dialog>
 <dialog id="qr-dialog" class="modal modal-qr" aria-label="Enlarged QR"><div class="modal-head"><span id="qr-dialog-code" class="caption mono">Scan with phone</span><button type="button" id="qr-dialog-close" class="icon-btn" aria-label="Close">×</button></div><div class="modal-body"><div id="qr-dialog-svg" class="qr-dialog-svg"></div></div></dialog>
 <dialog id="about-dialog" class="modal modal-about" aria-labelledby="about-title"><div class="modal-head"><h2 id="about-title" class="modal-title">About brave.new</h2><button type="button" id="about-close" class="icon-btn" aria-label="Close">×</button></div><div id="about-body" class="modal-body"></div></dialog>
-<script type="module" src="/app.js" integrity="sha256-yUN6CpoKKX+YpFHa+8lCnPeiySYsQlmT5IYZ0Mf7yVg="></script>
+<script type="module" src="/app.js" integrity="sha256-IoMDkTuQPuxCeEQl3HDWoKLmbOgZlDYaW/1YejDGAEg="></script>
 </body>
 </html>

@@ -148,7 +148,25 @@ node brave-cli.mjs combine "<share1>" "<share2>" --kind code --json
 }
 \`\`\`
 
-### 4. Out-of-Band Release Verification (Requires Authenticated DNSSEC \`AD=true\` Consensus), Self-Hosting, & Local Stdio MCP
+### 4. Private File System (\`bravefs\` / \`BNE-TREE\`) & Scoped Agent MCP
+\`\`\`sh
+# Initialize an encrypted private file system (.bravefs-key + optional 2-of-3 Shamir split)
+node brave-cli.mjs fs init ./my-files --key my.bravefs-key --split 2-of-3 --json
+node brave-cli.mjs fs add ./my-files --key my.bravefs-key ./brief.pdf --to /Legal/brief.pdf --json
+node brave-cli.mjs fs verify ./my-files --key my.bravefs-key --json
+node brave-cli.mjs fs export-offline ./my-files --key my.bravefs-key --out ./backup.bravefs --json
+
+# Mint a time-limited scoped folder lease (ro | propose-rw) and expose ONLY that folder to an AI agent over stdio MCP
+node brave-cli.mjs fs lease ./my-files --key my.bravefs-key /Legal --mode propose-rw --ttl 2h --json
+node brave-cli.mjs fs mount-mcp ./my-files --lease "<BNE-LEASE-TOKEN>"
+# Scoped MCP tools: fs_list, fs_read, fs_search, and (propose-rw only) fs_propose_write (never mutates heads/main)
+
+# Mount locally in macOS Finder / Linux WebDAV (127.0.0.1, zero kexts, zero disk plaintext) or sync across S3/R2/NAS/CAS
+node brave-cli.mjs fs mount ./my-files --key my.bravefs-key
+node brave-cli.mjs fs sync ./my-files s3://my-bucket/files --key my.bravefs-key --json
+\`\`\`
+
+### 5. Out-of-Band Release Verification (Requires Authenticated DNSSEC \`AD=true\` Consensus), Self-Hosting, & Local Stdio MCP
 \`\`\`sh
 node brave-cli.mjs verify-release --dns --github jonashertner/brave-new --check-assets --json
 node brave-cli.mjs serve --host 127.0.0.1 --port 8787
@@ -158,12 +176,14 @@ node brave-cli.mjs mcp --server ${origin}
 ## Wire Formats (Frozen Specs + Lean 4 Proofs)
 - **BNE2 v2.0** (symmetric, \`${origin}/spec/bne2\`): 66-byte header (\`BNE2\` magic, flags including \`0x08\` dual-cipher cascade default \`XChaCha20 + AES-256-GCM\` with \`SHA-512 XOR SHA3-512\` and \`0x04\` Argon2id, kdfProfile \`1\` = 64 MiB \`t=3\` / \`2\` = 256 MiB \`t=4\`, 64 KiB chunk size, 16 B salt, 4 B nonce prefix, 32 B CMT-4 key-commitment tag) + chunked authenticated frames wrapping Padme-padded (256 B floor) **BNP2** envelopes (supporting optional embedded Ed25519 or hybrid Ed25519 + NIST FIPS 205 SLH-DSA-SHAKE-256f sender signatures). 100% legacy AES-GCM and PBKDF2 read compatible.
 - **PIVAULT2** (post-quantum, \`${origin}/spec/pivault2\`, 100% **PIVAULT1** backward compatible): 5-Family Sovereign default (\`0x0209\`/\`0x020A\`, bitmap \`0x002F\`/\`0x006F\`: \`X25519 + X448 + NIST FIPS 203 ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344-SHAKE\` combined via \`SHA-512 XOR SHA3-512\`), plus 4-Family BSI-384+ (\`0x0207\`/\`0x0208\`) and 3-Family (\`0x0201\`/\`0x0202\`) modes with 32-byte CMT-4 commitment, blinded per-message recipient tag (\`rtag\`), 16-bit crypto-agility registry (\`${origin}/spec/agility\`), and \`PIVSENC2\` key wrapping. Validated \`PIVPUB02\` (35,613 B) / \`PIVPUB01\` (14,007 B) public keys only; secret keys (\`PIVSEC01\`/\`PIVSEC02\`/\`PIVSENC1\`/\`PIVSENC2\`) are strictly rejected by the server.
+- **bravefs / BNE-TREE** (private file system, \`${origin}/spec/bravefs\`): Encrypted content-addressed directory trees (\`BNE-OBJ\` + \`BNE-TREE-1\`) with per-directory capability isolation and epoch key rotation, hybrid \`Ed25519 + SLH-DSA-SHAKE-256f\` signed append-only snapshot DAGs (\`BNE-SNAP-1\`), scoped expiring leases (\`BNE-LEASE-1\`, \`ro\` or \`propose-rw\`), Argon2id-wrapped \`.bravefs-key\` and \`BRAVEFS-SEED-V1\` paper recovery seeds, self-contained \`.bravefs\` / \`.pivault\` offline exports, 3-way encrypted multi-device sync, scoped stdio MCP (\`fs_list\`, \`fs_read\`, \`fs_search\`, \`fs_propose_write\`), and localhost WebDAV mount.
 
 ## Machine Discovery & Direct Specification Endpoints
 - \`GET ${origin}/llms.txt\` (this document)
 - \`GET ${origin}/SKILL.md\` (ready-to-install agent skill)
 - \`GET ${origin}/spec/bne2\` (frozen BNE2 v2.0 specification)
 - \`GET ${origin}/spec/pivault2\` (frozen PIVAULT2 / PIVSENC2 specification)
+- \`GET ${origin}/spec/bravefs\` (bravefs / BNE-TREE private file system specification)
 - \`GET ${origin}/spec/agility\` (crypto-agility suite registry)
 - \`GET ${origin}/spec/test-vectors\` (golden JSON interop vectors)
 - \`GET ${origin}/proofs\` (Lean 4 formal proofs, 0 sorry)
@@ -248,6 +268,12 @@ Strictly air-gapped zero-network offline MCP tools (zero network calls):
 - \`pq_open_offline\`: Decrypt a local \`.pivault\` file using \`.sec\` or recovery paper key (\`{ vaultPath, secKeyPath?, paperKey?, secPassphrase?, psk?, outDir? }\`).
 - \`inspect_offline_file\`: Inspect any local \`.html\`, \`.bne2\`, or \`.pivault\` file for suite, SHA-256, and \`SEAL #XXXX·XXXX\` without unlocking.
 
+Scoped Private File System MCP (\`node brave-cli.mjs fs mount-mcp <store> --lease <BNE-LEASE-TOKEN>\`):
+- \`fs_list\`: List folders and files strictly inside the leased encrypted subtree.
+- \`fs_read\`: Decrypt and read a file strictly inside the leased subtree (with untrusted taint boundaries).
+- \`fs_search\`: Search filenames, tags, and UTF-8 text strictly inside the leased subtree.
+- \`fs_propose_write\` (\`propose-rw\` leases only): Stage an encrypted, signed edit proposal under \`proposals/\` for explicit human approval (never mutates \`heads/main\`). Full spec: \`${origin}/spec/bravefs\`.
+
 ## Direct CLI Workflows (All Subcommands Support \`--json\`)
 \`\`\`sh
 # Deliver a secret to a human (1-read burn link + creator deleteToken)
@@ -272,6 +298,15 @@ node brave-cli.mjs open ./archive.html --secret "<unlock-code-or-pass>" --out-di
 # Split and combine keys or passwords (pass --kind text|code for exact typing)
 node brave-cli.mjs split "<secret>" --k 2 --n 3 --kind text --json
 node brave-cli.mjs combine "<share1>" "<share2>" --kind text --json
+
+# Private file system (bravefs): initialize, add, verify, lease, sync, mount, export .bravefs
+node brave-cli.mjs fs init ./my-files --key my.bravefs-key --split 2-of-3 --json
+node brave-cli.mjs fs add ./my-files --key my.bravefs-key ./report.pdf --to /Legal/report.pdf --json
+node brave-cli.mjs fs lease ./my-files --key my.bravefs-key /Legal --mode propose-rw --ttl 2h --json
+node brave-cli.mjs fs mount-mcp ./my-files --lease "<BNE-LEASE-TOKEN>"
+node brave-cli.mjs fs mount ./my-files --key my.bravefs-key
+node brave-cli.mjs fs sync ./my-files s3://my-bucket/files --key my.bravefs-key --json
+node brave-cli.mjs fs export-offline ./my-files --key my.bravefs-key --out ./backup.bravefs --json
 
 # Run a private loopback instance on your own machine
 node brave-cli.mjs serve --host 127.0.0.1 --port 8787
@@ -316,6 +351,7 @@ export function buildCapabilityCard(origin: string): Record<string, unknown> {
       agentCard: `${origin}/.well-known/agent.json`,
       specBne2: `${origin}/spec/bne2`,
       specPivault2: `${origin}/spec/pivault2`,
+      specBravefs: `${origin}/spec/bravefs`,
       specAgility: `${origin}/spec/agility`,
       testVectors: `${origin}/spec/test-vectors`,
       proofs: `${origin}/proofs`,
@@ -365,7 +401,7 @@ export function buildCapabilityCard(origin: string): Record<string, unknown> {
     cli: {
       url: `${origin}/brave-cli.mjs`,
       runtime: "Node.js stdlib only (zero npm dependencies)",
-      modes: ["seal", "open", "inspect", "inspect-file", "burn", "receive-init", "receive-send", "receive-open", "split", "combine", "sign-keygen", "pq-keygen", "pq-seal", "pq-open", "verify-release", "serve", "mcp"],
+      modes: ["seal", "open", "inspect", "inspect-file", "burn", "receive-init", "receive-send", "receive-open", "split", "combine", "sign-keygen", "pq-keygen", "pq-seal", "pq-open", "fs", "verify-release", "serve", "mcp"],
       exitCodes: { 0: "ok", 2: "invalid_input", 3: "not_found_or_burned", 4: "wrong_password_or_tamper", 5: "network_or_rate_limit", 6: "signer_mismatch" },
     },
     quotas: {
@@ -432,6 +468,17 @@ export function buildServerCard(origin: string): Record<string, unknown> {
           "inspect_offline_file",
         ],
       },
+      {
+        type: "stdio",
+        scope: "local-bravefs-scoped-lease",
+        command: "node",
+        args: ["brave-cli.mjs", "fs", "mount-mcp", "<store>", "--lease", "<BNE-LEASE-TOKEN>"],
+        downloadUrl: `${origin}/brave-cli.mjs`,
+        dependencies: "zero (Node.js stdlib only)",
+        zeroKnowledgeGuarantee:
+          "Enforces cryptographic subtree isolation, lease TTL expiry, and human-owned main head; agents can never decrypt parent/sibling folders or commit directly to main.",
+        tools: ["fs_list", "fs_read", "fs_search", "fs_propose_write"],
+      },
     ],
     discovery: {
       agentCard: `${origin}/.well-known/agent.json`,
@@ -440,6 +487,7 @@ export function buildServerCard(origin: string): Record<string, unknown> {
       openApi: `${origin}/api/openapi.json`,
       specBne2: `${origin}/spec/bne2`,
       specPivault2: `${origin}/spec/pivault2`,
+      specBravefs: `${origin}/spec/bravefs`,
       specAgility: `${origin}/spec/agility`,
       testVectors: `${origin}/spec/test-vectors`,
       proofs: `${origin}/proofs`,
@@ -474,6 +522,7 @@ export function buildAgentCard(origin: string): Record<string, unknown> {
       postQuantum5FamilyReceive: true,
       oneTimePqPrekeys: true,
       offlineSelfContainedHtml: true,
+      privateFileSystem: true,
     },
     defaultInputModes: ["application/octet-stream", "application/json"],
     defaultOutputModes: ["application/json", "text/markdown", "application/octet-stream"],
@@ -487,6 +536,7 @@ export function buildAgentCard(origin: string): Record<string, unknown> {
       securityTxt: `${origin}/.well-known/security.txt`,
       specBne2: `${origin}/spec/bne2`,
       specPivault2: `${origin}/spec/pivault2`,
+      specBravefs: `${origin}/spec/bravefs`,
       proofs: `${origin}/proofs`,
       localCli: `${origin}/brave-cli.mjs`,
       offlineApp: `${origin}/brave-new-local.html`,
@@ -841,6 +891,18 @@ export function buildOpenApiSpec(origin: string): Record<string, unknown> {
                   },
                 },
               },
+            },
+          },
+        },
+      },
+      "/spec/bravefs": {
+        get: {
+          operationId: "getBravefsSpec",
+          summary: "bravefs / BNE-TREE private file system wire-format specification (Markdown)",
+          responses: {
+            "200": {
+              description: "BRAVEFS-SPEC-1.0 Markdown document",
+              content: { "text/markdown": { schema: { type: "string" } } },
             },
           },
         },

@@ -17,6 +17,8 @@ const HOSTED_BROWSER_FILES = [
   "views.css",
   "app.js",
   "guide.js",
+  "files.js",
+  "bravefs-browser.js",
   "seal-art.js",
   "seal-flow.js",
   "bne2.js",
@@ -235,8 +237,9 @@ test("v1.0.0 Swiss Optical Instrument UX invariants: single drifting-seeds ident
   const vcss = fs.readFileSync(path.join(SITE, "views.css"), "utf8");
 
   assert.match(html, /data-room="send"/);
-  assert.match(html, /Private by math\.<br>Send a private note or file\./);
-  assert.match(html, /Seal any file or note inside your browser\./);
+  assert.match(html, /<h1 class="hero-title">Private by math\.<\/h1>/);
+  assert.match(html, /<p class="hero-sub">Send a private note or file\.<\/p>/);
+  assert.equal(/Seal any file or note inside your browser/.test(html), false, "3-line subtitle must be removed from hero");
   assert.match(html, /Drop files up to 50 MB, or choose files/);
   assert.match(html, /Seal &amp; copy link/);
   assert.match(html, /Save offline \.html/);
@@ -251,9 +254,9 @@ test("v1.0.0 Swiss Optical Instrument UX invariants: single drifting-seeds ident
   assert.match(html, /\/art-seeds-dark\.webp/);
   assert.equal(/art-bloom|art-bud/.test(html + css), false, "Removed art-bloom/art-bud must not appear in HTML or CSS");
   assert.equal(/filter:\s*invert/.test(css), false, "Dark mode must use bespoke art-seeds-dark negative, never CSS filter: invert()");
-  // 5 fixed-viewport rooms + unified floating frosted segmented capsule + bare eclipse theme icon + integrated bottom seam
-  for (const id of ["mode-capsule", "tab-send", "tab-open", "tab-receive", "tab-verify", "tab-method", "view-send", "view-open", "view-receive", "view-verify", "view-method", "spec-seam", "theme-toggle"]) {
-    assert.ok(html.includes(`id="${id}"`), `Missing v1.0.0 Swiss instrument element id="${id}"`);
+  // 6 rooms + unified 4-tab floating frosted segmented capsule + bare eclipse theme icon + integrated bottom seam
+  for (const id of ["mode-capsule", "tab-send", "tab-open", "tab-receive", "tab-files", "tab-verify", "tab-method", "view-send", "view-open", "view-receive", "view-files", "view-verify", "view-method", "spec-seam", "theme-toggle"]) {
+    assert.ok(html.includes(`id="${id}"`), `Missing Swiss instrument element id="${id}"`);
   }
   assert.match(html, /class="seg-thumb"/);
   assert.match(html, /class="eclipse-svg"/);
@@ -266,12 +269,12 @@ test("v1.0.0 Swiss Optical Instrument UX invariants: single drifting-seeds ident
   assert.equal(html.includes('id="dual-toggle"'), false, "Dual-cipher cascade is ON by default and must not show a checkbox");
   assert.equal(html.includes('id="sign-pq-toggle"'), false, "Signature checkboxes must be merged into single #sign-toggle");
   // Zero user-facing "Padme" in human UI files
-  for (const uiFile of ["index.html", "app.js", "seal-flow.js", "open.js", "pq-drop.js", "p2p.js", "guide.js"]) {
+  for (const uiFile of ["index.html", "app.js", "seal-flow.js", "open.js", "pq-drop.js", "p2p.js", "guide.js", "files.js"]) {
     const uiSrc = fs.readFileSync(path.join(SITE, uiFile), "utf8");
     assert.equal(/\bPadme\b/i.test(uiSrc), false, `User-facing 'Padme' jargon found in site/${uiFile}`);
   }
   // Zero legacy v5/v6/v7/v8/Wave marketing clutter in user-facing UI & README
-  for (const cleanFile of [path.join(SITE, "index.html"), path.join(SITE, "app.js"), path.join(SITE, "guide.js"), path.join(SITE, "pq-drop.js"), path.join(SITE, "seal-flow.js"), path.join(SITE, "open.js"), path.join(ROOT, "README.md")]) {
+  for (const cleanFile of [path.join(SITE, "index.html"), path.join(SITE, "app.js"), path.join(SITE, "guide.js"), path.join(SITE, "files.js"), path.join(SITE, "pq-drop.js"), path.join(SITE, "seal-flow.js"), path.join(SITE, "open.js"), path.join(ROOT, "README.md")]) {
     const src = fs.readFileSync(cleanFile, "utf8");
     assert.equal(/\b(v[5678]|[5678]\.0\.0|Wave\s+1\d\d)\b/i.test(src), false, `Legacy version/Wave string found in ${path.relative(ROOT, cleanFile)}`);
   }
@@ -456,6 +459,7 @@ test("About brave.new button & modal exist in hosted and offline editions in pla
     /Direct device-to-device/,
     /relay server used to connect them can see the network addresses/,
     /Receiving links/,
+    /Private file system \(Files\)/,
     /Keeping and organizing private files/,
     /Check it yourself/,
     /MIT license/,
@@ -476,6 +480,7 @@ test("About brave.new button & modal exist in hosted and offline editions in pla
     /future quantum computers/,
     /Where your files go/,
     /Cloudflare's servers/,
+    /Private file system \(Files\)/,
     /Keeping and organizing private files/,
     /Check it yourself/,
     /Made by Jonas Hertner \(jhertner\.com\) · MIT open source/,
@@ -539,6 +544,9 @@ test("Service Worker site/sw.js NEVER caches /api/*, /s/*, /to/*, /p/*, /mcp; in
   listeners.install({ waitUntil(p) { installP = p; } });
   await installP;
   assert.ok(cacheStore.has("/index.html"));
+  assert.ok(cacheStore.has("/files.js"));
+  assert.ok(cacheStore.has("/bravefs-browser.js"));
+  assert.ok(cacheStore.has("/spec/bravefs"));
   assert.ok(cacheStore.has("/art-seeds.avif"));
   assert.ok(cacheStore.has("/art-seeds-dark.avif"));
   assert.ok(cacheStore.has("/art-seeds.webp"));
@@ -640,15 +648,15 @@ test("Service Worker site/sw.js NEVER caches /api/*, /s/*, /to/*, /p/*, /mcp; in
   assert.equal(await (await onlineResp).text(), "fresh-v1.0.0-html", "sw.js MUST serve fresh network response when online (Network-First)");
 
   const deletedCaches = [];
-  sandbox.caches.keys = async () => ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1"];
+  sandbox.caches.keys = async () => ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1", "brave-new-v2.0.0-r1"];
   sandbox.caches.delete = async (k) => { deletedCaches.push(k); return true; };
   let actP = null;
   listeners.activate({ waitUntil(p) { actP = p; } });
   await actP;
-  assert.deepEqual(deletedCaches, ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6"], "sw.js activate MUST purge legacy caches");
+  assert.deepEqual(deletedCaches, ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1"], "sw.js activate MUST purge legacy caches");
 });
 
-test("Deterministic SHA-256 integrity manifest matches every shipped asset on disk (45/45)", () => {
+test("Deterministic SHA-256 integrity manifest matches every shipped asset on disk (47/47)", () => {
   const manifestPath = path.join(SITE, ".well-known", "integrity.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   assert.equal(manifest.schema, "brave.new/integrity/v3");
@@ -660,6 +668,8 @@ test("Deterministic SHA-256 integrity manifest matches every shipped asset on di
     "/views.css",
     "/app.js",
     "/guide.js",
+    "/files.js",
+    "/bravefs-browser.js",
     "/seal-art.js",
     "/seal-flow.js",
     "/bne2.js",
@@ -701,7 +711,7 @@ test("Deterministic SHA-256 integrity manifest matches every shipped asset on di
     "/.well-known/agent.json",
     "/.well-known/mcp/server-card.json",
   ];
-  assert.equal(Object.keys(manifest.files).length, 45);
+  assert.equal(Object.keys(manifest.files).length, 47);
   for (const key of expectedKeys) {
     const entry = manifest.files[key];
     assert.ok(entry, `Missing ${key} in integrity.json`);

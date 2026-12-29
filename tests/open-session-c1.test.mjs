@@ -191,14 +191,14 @@ test("C1: Wrong password on one-read drop survives switching to Verify, Brand, k
     assert.ok(!v.includes(base64UrlEncode(sealed.keyBytes)), "Key must never be persisted to sessionStorage");
   }
 
-  // 2. Switch to Verify tab, then brand link, then keyboard '4' (Verify), then browser Back to /s/<id>, then '2' (Open)
+  // 2. Switch to Verify tab, then brand link, then keyboard '5' (Verify), then browser Back to /s/<id>, then '2' (Open)
   get("tab-verify").click();
   assert.equal(doc.documentElement.dataset.room, "verify");
 
   get("brand-link").click();
   assert.equal(doc.documentElement.dataset.room, "send");
 
-  doc.dispatchEvent(Object.assign(new Event("keydown"), { key: "4" }));
+  doc.dispatchEvent(Object.assign(new Event("keydown"), { key: "5" }));
   assert.equal(doc.documentElement.dataset.room, "verify");
 
   // Simulate browser Back to /s/<blobId>

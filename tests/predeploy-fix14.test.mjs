@@ -146,7 +146,7 @@ function createBrowserEnv({ url = "https://brave.new/", fetch: fetchFn }) {
     }
     return byId.get(id);
   };
-  for (const id of ["view-open", "view-receive", "view-verify", "view-method", "sealed-state", "pass-row", "adv-row", "burn-menu", "fallback-box", "send-error", "file-chips", "sign-info", "p2p-caption", "pass-clear", "pass-rm-inline"]) {
+  for (const id of ["view-open", "view-receive", "view-files", "view-verify", "view-method", "sealed-state", "pass-row", "adv-row", "burn-menu", "fallback-box", "send-error", "file-chips", "sign-info", "p2p-caption", "pass-clear", "pass-rm-inline"]) {
     get(id).hidden = true;
   }
   get("composer-state").hidden = false;
@@ -161,7 +161,7 @@ function createBrowserEnv({ url = "https://brave.new/", fetch: fetchFn }) {
     o.dataset.mode = m;
     burnMenu.append(o);
   }
-  const tabs = ["send", "open", "receive", "verify", "method"].map((r) => {
+  const tabs = ["send", "open", "receive", "files", "verify", "method"].map((r) => {
     const b = get(`tab-${r}`);
     b.setAttribute("role", "tab");
     b.dataset.roomTab = r;
@@ -948,14 +948,14 @@ test("F12 & F14: mobile CSS invariants, README 12-tool & pubkey alignment, plain
   assert.match(vcss, /\.burn-menu\.is-up/);
   assert.match(vcss, /\.stage-main\.has-open-menu/);
   assert.match(vcss, /\.method-card a\.inline-link\{white-space:nowrap\}/);
-  assert.match(vcss, /@media\(max-width:640px\)\{[\s\S]*\.paper-card\{[^}]*max-height:none;overflow:visible/);
-  // Narrow screens at ALL heights (320x900, 390x844, 520x580): seg-capsule stays in-flow on topbar row 2 (never position:fixed) so it cannot cover cards or footer
+  assert.match(vcss, /@media\(max-width:759px\)\{[\s\S]*\.paper-card\{[^}]*max-height:none;overflow:visible/);
+  // Narrow & medium screens (< 760px, down to 320px): seg-capsule stays in-flow on topbar row 2 (never position:fixed) so it cannot cover cards or footer
   const sc = fs.readFileSync(path.join(SITE, "styles.css"), "utf8");
   assert.doesNotMatch(sc, /\.seg-capsule\{[^}]*position:fixed/);
-  assert.match(vcss, /@media\(max-width:640px\)\{[\s\S]*\.seg-capsule\{[^}]*position:relative/);
-  assert.match(vcss, /@media\(max-height:780px\) and \(min-width:641px\)\{[\s\S]*\.foot\{[^}]*position:static/);
-  assert.match(vcss, /@media\(max-width:768px\) and \(min-width:641px\)\{[\s\S]*\.topbar\{grid-template-columns:1fr auto 1fr/);
-  assert.match(vcss, /@media\(max-width:768px\) and \(min-width:641px\)\{[\s\S]*\.brand,\.top-right,\.seg-capsule\{height:42px\}/);
+  assert.match(vcss, /@media\(max-width:759px\)\{[\s\S]*\.seg-capsule\{[^}]*position:relative/);
+  assert.match(vcss, /@media\(max-height:780px\) and \(min-width:760px\)\{[\s\S]*\.foot\{[^}]*position:static/);
+  assert.match(sc, /\.seg-capsule\{[^}]*grid-template-columns:repeat\(4,1fr\)/);
+  assert.match(sc, /:root\[data-room="files"\] \.seg-thumb\{transform:translateX\(300%\)\}/);
   // Frosted high-contrast capsules on brand, top-right utility cluster, and footer rows
   assert.match(vcss, /\.brand,\.top-right\{[^}]*background:var\(--surface\)/);
   assert.match(vcss, /\.foot-by,\.foot-links-row\{[^}]*background:var\(--surface\)/);

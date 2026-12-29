@@ -12,6 +12,7 @@ const OUT_PATH = path.join(SITE_DIR, ".well-known", "integrity.json");
 const SPEC_SYNC = [
   ["spec/BNE2-SPEC.md", "BNE2-SPEC.md"],
   ["spec/PIVAULT2-SPEC.md", "PIVAULT2-SPEC.md"],
+  ["spec/BRAVEFS-SPEC.md", "BRAVEFS-SPEC.md"],
   ["spec/CRYPTO-AGILITY-REGISTRY.md", "CRYPTO-AGILITY-REGISTRY.md"],
   ["spec/test-vectors/bne2-pivault2-golden.json", "bne2-pivault2-golden.json"],
   ["proofs/BraveNewProtocol.lean", "BraveNewProtocol.lean"],
@@ -32,6 +33,8 @@ const TRACKED_FILES = [
   "views.css",
   "app.js",
   "guide.js",
+  "files.js",
+  "bravefs-browser.js",
   "seal-art.js",
   "seal-flow.js",
   "bne2.js",

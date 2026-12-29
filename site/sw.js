@@ -3,7 +3,7 @@
 //   - NEVER intercepts or caches /api/*, /s/*, /to/*, /p/*, /mcp, or arbitrary non-GET requests.
 //   - Intercepts POST /_share-target and GET /_share-handoff/<token> 100% locally in RAM (ZERO network!).
 
-const CACHE = "brave-new-v1.0.1-r1";
+const CACHE = "brave-new-v2.0.0-r1";
 const PRECACHE = [
   "/",
   "/index.html",
@@ -11,6 +11,8 @@ const PRECACHE = [
   "/views.css",
   "/app.js",
   "/guide.js",
+  "/files.js",
+  "/bravefs-browser.js",
   "/seal-art.js",
   "/seal-flow.js",
   "/bne2.js",
@@ -46,6 +48,7 @@ const PRECACHE = [
   "/manifest.webmanifest",
   "/.well-known/agent.json",
   "/.well-known/integrity.json",
+  "/spec/bravefs",
 ];
 const ALLOW = new Set(PRECACHE);
 const MEDIA = new Set([

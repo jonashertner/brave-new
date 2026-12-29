@@ -1,5 +1,5 @@
 // brave.new v1.0.1 Swiss Optical Instrument Controller
-const ENC=new TextEncoder(),MAX=50*1024*1024,MD=["burn","1h","24h","7d","offline"],RMS=["send","open","receive","verify","method"];
+const ENC=new TextEncoder(),MAX=50*1024*1024,MD=["burn","1h","24h","7d","offline"],RMS=["send","open","receive","files","verify","method"];
 const fmt=n=>n<1024?`${n} B`:n<1048576?`${(n/1024).toFixed(1)} KB`:n<1073741824?`${(n/1048576).toFixed(2)} MB`:`${(n/1073741824).toFixed(2)} GB`;
 const fsz=f=>typeof f.size==="number"?f.size:f.bytes instanceof Uint8Array?f.bytes.byteLength:0;
 function init(){
@@ -7,7 +7,7 @@ const D=document,R=D.documentElement,$=i=>D.getElementById(i),on=(i,e,f)=>$(i)?.
 const tx=(i,v)=>{const e=$(i);if(e)e.textContent=v;},hd=(i,v)=>{const e=$(i);if(e)e.hidden=v;};
 const flow=()=>import("./seal-flow.js"),ag=()=>import("./agents.js"),auth=()=>import("./safety-auth.js");
 const noteEl=$("note-input"),burnTr=$("burn-trigger"),burnMu=$("burn-menu"),pi=$("pass-input"),pt=$("pass-toggle"),pr=$("pass-reveal"),ss=$("sealed-state"),cs=$("composer-state"),ptg=$("p2p-toggle"),sg=$("sign-toggle"),si=$("sign-info"),BL={burn:"Burns after 1 open","1h":"1 hour","24h":"24 hours","7d":"7 days",offline:"Offline file"};
-const st={room:"send",mode:"burn",kdfProfile:1,dualCipher:true,signEnabled:false,senderIdentity:null,p2p:false,autoP2p:false,files:[],last:null,openCleanup:null,openId:null,recvKey:null,recvCtrl:null,drag:0,verifyLoaded:false,methodLoaded:false,pwa:null,pwaReady:false,theme:"light",sealed:false};
+const st={room:"send",mode:"burn",kdfProfile:1,dualCipher:true,signEnabled:false,senderIdentity:null,p2p:false,autoP2p:false,files:[],last:null,openCleanup:null,openId:null,recvKey:null,recvCtrl:null,filesCtrl:null,drag:0,verifyLoaded:false,methodLoaded:false,pwa:null,pwaReady:false,theme:"light",sealed:false};
 let busy=false,loading=0,gen=0,sealAc=null,vc=0;
 const onPad=()=>st.room==="send"&&ss.hidden,isP2p=()=>st.mode!=="offline"&&(st.p2p||st.autoP2p),fine=()=>globalThis.matchMedia?.("(pointer:fine)")?.matches;
 const err=m=>{tx("send-error",m||"");hd("send-error",!m);},hideFb=()=>hd("fallback-box",true);
@@ -72,7 +72,7 @@ if(!o.keepSign){st.signEnabled=false;st.senderIdentity=null;if(sg)sg.checked=fal
 syncAdv();ss.hidden=true;ss.replaceChildren();st.sealedWired=false;cs.hidden=false;if(!o.keepMode&&st.mode==="offline")st.mode="burn";
 err("");hideFb();tx("file-chips","");hd("file-chips",true);setMode(st.mode);setView("send");if(fine())noteEl.focus();
 }
-function disposeAll(){dropOpen();dropRecv();$("open-mount")?.replaceChildren();$("receive-mount")?.replaceChildren();st.mode="burn";resetToSend();}
+function disposeAll(){dropOpen();dropRecv();try{st.filesCtrl?.dispose?.();}catch{}st.filesCtrl=null;$("open-mount")?.replaceChildren();$("receive-mount")?.replaceChildren();$("files-mount")?.replaceChildren();st.mode="burn";resetToSend();}
 won("pagehide",disposeAll);st.onNewDrop=()=>resetToSend({keepSign:true});
 const goHome=()=>location.pathname!=="/"&&history.pushState(null,"","/"),clearOpen=()=>{st.openCleanup=st.openId=null;},toSend=()=>goRoom("send"),reopenHub=()=>{dropOpen();ldR("open");};
 const ldR=(k,x={})=>{setView(k==="drop"||k==="p2p"?"open":k);const g=gen;return flow().then(m=>m.loadRoomView(k,{$,st,setView,goHome,dropOpen,dropRecv,clearOpen,toSend,reopenHub,openReceive:(id=null,fo=false,fs=false)=>ldR("receive",{id,focusOpen:fo,focusSend:fs}),openP2p:id=>ldR("p2p",{id}),openVerify:()=>ldR("verify"),openHub:(f=null)=>ldR("open",{file:f}),isStale:()=>g!==gen,...x}));};
@@ -120,7 +120,7 @@ if(e.key==="Escape"&&burnMu&&!burnMu.hidden){closeMenu();burnTr?.focus();return;
 if((e.metaKey||e.ctrlKey)&&e.key==="Enter"&&onPad()){e.preventDefault();handleSeal();return;}
 const t=e.target,ty=t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT"||t.isContentEditable);
 if(ty||e.metaKey||e.ctrlKey||e.altKey||D.querySelector("dialog[open]"))return;
-if(e.key>="1"&&e.key<="5"){e.preventDefault();goRoom(RMS[Number(e.key)-1]);}
+if(e.key>="1"&&e.key<="6"){e.preventDefault();goRoom(RMS[Number(e.key)-1]);}
 else if(t?.matches?.('[role="tab"]')&&(e.key==="ArrowLeft"||e.key==="ArrowRight")){const tabs=[...((t.closest?.('[role="tablist"]')||t.parentNode)?.querySelectorAll('[role="tab"]')||[])];if(tabs.length>1){e.preventDefault();const b=tabs[(tabs.indexOf(t)+(e.key==="ArrowRight"?1:-1)+tabs.length)%tabs.length];b.click();b.focus();}}
 });
 if(navigator.modelContext?.registerTool)ag().then(m=>m.registerWebMcp({$,st,noteEl,resetToSend,disposeAll,setMode,checkCap,handleSeal})).catch(()=>{});

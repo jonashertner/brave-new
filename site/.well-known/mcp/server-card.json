@@ -42,6 +42,21 @@
         "pq_open_offline",
         "inspect_offline_file"
       ]
+    },
+    {
+      "type": "stdio",
+      "scope": "local-bravefs-scoped-lease",
+      "command": "node",
+      "args": ["brave-cli.mjs", "fs", "mount-mcp", "<store>", "--lease", "<BNE-LEASE-TOKEN>"],
+      "downloadUrl": "https://brave.new/brave-cli.mjs",
+      "dependencies": "zero (Node.js stdlib only)",
+      "zeroKnowledgeGuarantee": "Enforces cryptographic subtree isolation, lease TTL expiry, and human-owned main head; agents can never decrypt parent/sibling folders or mutate main directly.",
+      "tools": [
+        "fs_list",
+        "fs_read",
+        "fs_search",
+        "fs_propose_write"
+      ]
     }
   ],
   "discovery": {
@@ -53,6 +68,7 @@
     "securityTxt": "https://brave.new/.well-known/security.txt",
     "specBne2": "https://brave.new/spec/bne2",
     "specPivault2": "https://brave.new/spec/pivault2",
+    "specBravefs": "https://brave.new/spec/bravefs",
     "specAgility": "https://brave.new/spec/agility",
     "testVectors": "https://brave.new/spec/test-vectors",
     "proofs": "https://brave.new/proofs",

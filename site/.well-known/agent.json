@@ -20,7 +20,8 @@
     "zeroKnowledgeClientCrypto": true,
     "postQuantum5FamilyReceive": true,
     "oneTimePqPrekeys": true,
-    "offlineSelfContainedHtml": true
+    "offlineSelfContainedHtml": true,
+    "privateFileSystem": true
   },
   "defaultInputModes": ["application/octet-stream", "application/json"],
   "defaultOutputModes": ["application/json", "text/markdown", "application/octet-stream"],
@@ -34,6 +35,7 @@
     "securityTxt": "https://brave.new/.well-known/security.txt",
     "specBne2": "https://brave.new/spec/bne2",
     "specPivault2": "https://brave.new/spec/pivault2",
+    "specBravefs": "https://brave.new/spec/bravefs",
     "proofs": "https://brave.new/proofs",
     "localCli": "https://brave.new/brave-cli.mjs",
     "offlineApp": "https://brave.new/brave-new-local.html"
@@ -60,9 +62,14 @@
       "description": "Run seal_offline_html, open_offline_html, pq_seal_offline, pq_open_offline, and inspect_offline_file strictly locally on disk with zero network calls."
     },
     {
+      "id": "private_file_system",
+      "name": "Private file system (bravefs / BNE-TREE)",
+      "description": "Manage encrypted content-addressed folder trees (.bravefs-key, .bravefs), mint scoped expiring folder leases (ro or propose-rw), mount locally via WebDAV, sync across S3/R2/CAS/cloud drives, and expose fs_list, fs_read, fs_search, and fs_propose_write over stdio MCP."
+    },
+    {
       "id": "verify_release",
       "name": "Out-of-band release root verification",
-      "description": "Verify all 45 shipped assets against /.well-known/integrity.json and cross-check _release.brave.new DNSSEC TXT via dual-DoH."
+      "description": "Verify all 47 shipped assets against /.well-known/integrity.json and cross-check _release.brave.new DNSSEC TXT via dual-DoH."
     }
   ],
   "localStdioMcp": {

@@ -278,9 +278,10 @@ test("Discovery endpoints: /llms.txt, /SKILL.md, /api/openapi.json, /.well-known
   assert.equal(card.status, 200);
   const cardJson = await card.json();
   assert.equal(cardJson.zeroKnowledge, true);
-  assert.equal(cardJson.transports.length, 2);
+  assert.equal(cardJson.transports.length, 3);
   assert.equal(cardJson.transports[0].type, "streamable-http");
   assert.equal(cardJson.transports[1].type, "stdio");
+  assert.equal(cardJson.transports[2].type, "stdio");
 
   const integ = await worker.fetch(new Request("https://brave.new/.well-known/integrity.json"), env, ctx);
   assert.equal(integ.status, 200);
@@ -290,6 +291,7 @@ test("Discovery endpoints: /llms.txt, /SKILL.md, /api/openapi.json, /.well-known
   const infraRoutes = [
     ["/spec/bne2", /text\/markdown/, /BNE2 v2\.0 Wire-Format Specification/],
     ["/spec/pivault2", /text\/markdown/, /PIVAULT2 and PIVSENC2 Wire-Format Specification/],
+    ["/spec/bravefs", /text\/markdown/, /BRAVEFS-SPEC-1\.0/],
     ["/spec/agility", /text\/markdown/, /X448/],
     ["/spec/test-vectors", /application\/json/, /bne2/],
     ["/proofs", /text\/plain/, /theorem /],

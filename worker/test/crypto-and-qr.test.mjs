@@ -808,8 +808,8 @@ test("verifyLiveIntegrity hashes all active site files against integrity.json an
   };
   const okRes = await verifyLiveIntegrity(diskFetch);
   assert.equal(okRes.ok, true);
-  assert.equal(okRes.checked, 45);
-  assert.equal(okRes.matched, 45);
+  assert.equal(okRes.checked, 47);
+  assert.equal(okRes.matched, 47);
   assert.match(okRes.releaseSeal, /^SEAL #[0-9A-F]{4}·[0-9A-F]{4}$/);
   const { buildReleaseManifest } = await import("../../supply-chain/release-manifest.mjs");
   const builtManifest = buildReleaseManifest({ integrityPath: path.join(SITE_DIR, ".well-known", "integrity.json"), release: "1.0.0" });

@@ -91,6 +91,7 @@ Be skeptical of any security tool that hides its limits. Here are ours, in plain
 | **Offline `.html` file** | Nothing (zero network) | Anyone with the `.html` file and separate unlock code or password | Opens locally in any browser; confirm the file saved and keep the unlock code separate |
 | **Receiving link** (`/to/...`) | Encrypted `PIVAULT2` ciphertext (5-family PQ) | Only the recipient's private key (`.sec`, recovery sheet, or one-time `.json` backup) | One-read sends use one-time keys (device or `.json` backup); timed & `.pivault` files use permanent `.sec` / sheet |
 | **Direct transfer** (`/p/...`) | Encrypted WebRTC signaling only; file bytes stream peer-to-peer | Anyone with the `#p2p` link while sender tab stays open | Supports > 50 MB; WebRTC exposes peer IP to peer/STUN; sender signatures unavailable |
+| **Private file system** (`Files` / `bravefs`) | Uniform encrypted chunks on your own drive, cloud folder, S3/R2, or CAS relay | Owner `.bravefs-key` or `BRAVEFS-SEED-V1` seed; scoped expiring `BNE-LEASE` tokens grant `ro` or `propose-rw` access to one folder | Browser + CLI share bit-exact `BNE-TREE` format, `Ed25519 + SLH-DSA` snapshots, 3-way encrypted sync, localhost WebDAV mount, and `.bravefs` offline archives |
 
 ---
 
@@ -99,7 +100,7 @@ Be skeptical of any security tool that hides its limits. Here are ours, in plain
 Never take our word for what the server is serving.
 
 ### In the browser (3 clicks)
-1. Open [brave.new](https://brave.new/) and switch to **Verify** (or press `4`).
+1. Open [brave.new](https://brave.new/) and switch to **Verify** (or press `5`).
 2. Click **Verify files & crypto** to SHA-256 hash every shipped file live against `/.well-known/integrity.json` and run all 10 cryptographic self-tests locally.
 3. Click **Cross-check via DNSSEC** to query Cloudflare DoH and Google DoH in parallel for `_release.brave.new`, check DNSSEC `AD` flags, and compare against the live release root. The check requires one matching release record authenticated by each resolver. Matching hashes alone do not confirm DNSSEC.
 
@@ -162,6 +163,15 @@ node brave-cli.mjs split "<key>" --k 2 --n 3 --kind code --json
 node brave-cli.mjs split "<password>" --otp --kind text --json
 node brave-cli.mjs combine "<share1>" "<share2>" --kind text --json
 
+# Private file system (bravefs): initialize, add, verify, lease, scoped MCP, mount in Finder/Linux, sync, offline archive
+node brave-cli.mjs fs init ./my-files --key my.bravefs-key --split 2-of-3 --json
+node brave-cli.mjs fs add ./my-files --key my.bravefs-key ./report.pdf --to /Legal/report.pdf --json
+node brave-cli.mjs fs lease ./my-files --key my.bravefs-key /Legal --mode propose-rw --ttl 2h --json
+node brave-cli.mjs fs mount-mcp ./my-files --lease "<BNE-LEASE-TOKEN>"
+node brave-cli.mjs fs mount ./my-files --key my.bravefs-key
+node brave-cli.mjs fs sync ./my-files s3://my-bucket/files --key my.bravefs-key --json
+node brave-cli.mjs fs export-offline ./my-files --key my.bravefs-key --out ./backup.bravefs --json
+
 # Run a complete private instance on loopback (UI + REST API + /mcp + /spec/* + /proofs)
 node brave-cli.mjs serve --host 127.0.0.1 --port 8787
 ```
@@ -204,6 +214,7 @@ args = ["/path/to/brave-cli.mjs", "mcp", "--server", "https://brave.new"]
 **Local stdio MCP tools (12 total):**
 - **Online & hybrid zero-knowledge tools (7):** `seal_secret`, `claim_secret` (pass `outDir` for attachments and `writeNoteToPath` whenever `noEcho: true` is set), `create_offline_envelope`, `create_pq_identity` (generates 35,613-byte `PIVPUB02` by default for 5-family Sovereign, or 14,007-byte `PIVPUB01` for 3-family), `seal_to_recipient` (fetches `/to/<id>`, requests a one-time key for a hosted one-read link when available, encrypts locally with 5-Family Sovereign `PIVAULT2`), `open_pivault`, `inspect_envelope` (extracts opaque ID locally before contacting `/meta`).
 - **Strictly air-gapped zero-network offline tools (5):** `seal_offline_html`, `open_offline_html`, `pq_seal_offline`, `pq_open_offline`, `inspect_offline_file` (never touch the network; files encrypt and decrypt directly on disk so raw file bytes never enter LLM context).
+- **Scoped Private File System MCP (`brave-cli.mjs fs mount-mcp <store> --lease <token>`, 4 tools):** `fs_list`, `fs_read`, `fs_search`, and (`propose-rw` leases only) `fs_propose_write` (stages encrypted signed proposals under `proposals/` for human review without mutating `heads/main`).
 - **Remote metadata-only MCP (`POST /mcp`, 4 tools):** `check_envelope` and `get_recipient_pubkey` accept ONLY opaque 12-64 character IDs (full URLs and `#fragment` keys are rejected with HTTP 400), alongside `get_integrity_manifest` and `get_agent_protocol`.
 
 ### 4. Installable PWA, Apple Shortcut & Tor `.onion`
@@ -236,6 +247,7 @@ Every specification, formal proof, test vector, and agent discovery card is serv
 
 - `GET /spec/bne2` ([spec/BNE2-SPEC.md](spec/BNE2-SPEC.md)): Frozen BNE2 v2.0 symmetric wire format
 - `GET /spec/pivault2` ([spec/PIVAULT2-SPEC.md](spec/PIVAULT2-SPEC.md)): Frozen PIVAULT2 / PIVSENC2 post-quantum wire format
+- `GET /spec/bravefs` ([spec/BRAVEFS-SPEC.md](spec/BRAVEFS-SPEC.md)): bravefs / BNE-TREE private file system, leases, sync, MCP & WebDAV specification
 - `GET /spec/agility` ([spec/CRYPTO-AGILITY-REGISTRY.md](spec/CRYPTO-AGILITY-REGISTRY.md)): 16-bit crypto-agility suite registry
 - `GET /spec/test-vectors` ([spec/test-vectors/bne2-pivault2-golden.json](spec/test-vectors/bne2-pivault2-golden.json)): Golden interop vectors
 - `GET /proofs` ([proofs/BraveNewProtocol.lean](proofs/BraveNewProtocol.lean)): 16 machine-checked Lean 4 theorems (`0 sorry`)

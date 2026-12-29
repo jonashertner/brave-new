@@ -460,7 +460,7 @@ test("Standalone single-file brave-cli.mjs copied to empty temp dir serves full 
     const guide = await fetch(`http://127.0.0.1:${port}/guide.js`);
     assert.equal(guide.status, 200);
     assert.match(await guide.text(), /two independent ciphers/);
-    for (const ep of ["/x448.js", "/shamir.js", "/safety-auth.js", "/p2p.js", "/spec/bne2", "/spec/pivault2", "/spec/agility", "/spec/test-vectors", "/proofs"]) {
+    for (const ep of ["/x448.js", "/shamir.js", "/safety-auth.js", "/p2p.js", "/files.js", "/bravefs-browser.js", "/spec/bne2", "/spec/pivault2", "/spec/bravefs", "/spec/agility", "/spec/test-vectors", "/proofs"]) {
       const er = await fetch(`http://127.0.0.1:${port}${ep}`);
       assert.equal(er.status, 200, `Standalone CLI server expected 200 for ${ep}`);
     }
@@ -603,7 +603,7 @@ test("brave-cli.mjs verify-release: OOB DNSSEC DoH, split-view detection, GitHub
     const parsed = JSON.parse(cliOk.stdout);
     assert.equal(parsed.ok, true);
     assert.equal(parsed.anchors.origin.releaseRoot, manifest.releaseRoot);
-    assert.equal(parsed.anchors.origin.assetsChecked, 45);
+    assert.equal(parsed.anchors.origin.assetsChecked, 47);
     assert.equal(parsed.anchors.origin.assetMismatches.length, 0);
 
     // 2. Mock dual DoH (--dns) + mock GitHub Release (--github) agreement & split-view DNS mismatch detection

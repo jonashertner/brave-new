@@ -836,6 +836,19 @@ export async function loadRoomView(kind, ctx) {
     }
     return;
   }
+  if (kind === "files") {
+    setView("files");
+    goHome();
+    if (!st.filesCtrl) {
+      try {
+        const m = await import("./files.js");
+        const c = await m.mountFilesRoom($("files-mount"));
+        if (!isStale()) st.filesCtrl = c;
+        else c?.dispose?.();
+      } catch (e) { fail("files-mount", e); }
+    }
+    return;
+  }
   if (kind === "verify" || kind === "method") {
     setView(kind);
     goHome();

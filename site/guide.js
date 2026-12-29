@@ -62,6 +62,12 @@ export function renderAboutDialog(body) {
           el("p", {
             text: "Anyone with your receiving link can lock a file using your public keys and leave it in a temporary Cloudflare inbox. Only the private key file or paper recovery sheet you saved can open it.",
           })
+        ),
+        el("div", { class: "about-item" },
+          el("strong", { text: "5. Private file system (Files)" }),
+          el("p", {
+            text: "Locked folders stored on your own drives, backups, or any cloud storage you already use. The drive never sees filenames, folder names, or contents. You can mount folders directly on your computer or give a person or software assistant timed access to one folder at a time.",
+          })
         )
       )
     ),
@@ -69,7 +75,7 @@ export function renderAboutDialog(body) {
       el("h3", { class: "about-h", text: "Keeping and organizing private files" }),
       el("p", {
         class: "about-p",
-        text: "Hosted links are for handing files across; offline files are for keeping them. To store your own records safely today, create one private receiving key, save your key file and printed recovery sheet in safe places (or split the key across two or three places), and lock archival files offline before placing them on any disk, drive, or backup you already use. Your drive keeps the copies safe from loss; the encryption keeps them private even if the drive or cloud account is later exposed. If you do not trust a cloud provider with filenames, use plain names and keep one locked index note for yourself.",
+        text: "Hosted links are for handing files across; Files and offline files are for keeping them. Use Files to organize locked folders on any disk, drive, or cloud backup you already use, or lock individual archival files offline. Save your key file and printed recovery sheet in safe places (or split the key across two or three places). Your drive keeps the copies safe from loss; the encryption keeps them private even if the drive or cloud account is later exposed, and filenames stay hidden inside the locked folders.",
       })
     ),
     el("section", { class: "about-sec" },
@@ -99,6 +105,7 @@ const MODE_DECISION_ROWS = [
   ["Offline .html file", "Nothing leaves your device", "Anyone with the saved .html file plus the separate unlock code or password"],
   ["Receiving link (/to/)", "5-family post-quantum bytes up to 50 MB (or local .pivault)", "Only your private key (.sec or sheet for timed & .pivault; setup browser or .json backup for 1-open)"],
   ["Direct transfer (/p/)", "Encrypted pairing signal only; file streams browser-to-browser", "Anyone with the #p2p link while sender tab stays open; no 50 MB cap; no sender signatures"],
+  ["Private file system (Files)", "Uniform encrypted chunks on your own drive, cloud folder, S3/R2, or CAS relay", "Owner .bravefs-key or BRAVEFS-SEED-V1 paper seed; scoped expiring BNE-LEASE tokens grant read-only or propose-edits access to one folder"],
 ];
 
 const BOUNDARY_ROWS = [
@@ -106,8 +113,9 @@ const BOUNDARY_ROWS = [
   ["Size & tampering", "CMT-4 key commitment + 256 B floor for short notes (343 B fixed encrypted drop)", "Larger files still reveal approximate size; keep originals until the recipient confirms receipt"],
   ["One-read lifecycle", "Preview-safe metadata + single server claim + in-tab password retry + instant withdrawal", "A dropped connection after server commit can still spend the single download; R2 cleanup runs asynchronously with alarm retry"],
   ["Receiving links (/to/)", "5-family post-quantum suite (X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344) + 32 one-time keys", "Back up both your permanent .sec / recovery sheet AND your one-time .json file before sharing your address"],
+  ["Private file system (Files)", "BNE-TREE encrypted manifests + Ed25519 & SLH-DSA signed DAG + per-folder epoch key rotation + scoped leases", "Back up your .bravefs-key, paper recovery seed, or Shamir split; no server holds a copy of your key"],
   ["Direct transfer (/p/)", "Encrypted server pairing + BNE2-STREAM + CMT-4 (file bytes bypass the server)", "WebRTC exposes IP addresses to the connected peer and STUN server; use standard /s/ links or offline .html for Tor IP privacy"],
-  ["Code verification", "Fresh SHA-256 check of all 45 files + 10 local crypto tests + dual-DoH DNSSEC check", "In-page checks cannot defeat a compromised browser, extension, or altered server JS; verify out of band"],
+  ["Code verification", "Fresh SHA-256 check of all 47 files + 10 local crypto tests + dual-DoH DNSSEC check", "In-page checks cannot defeat a compromised browser, extension, or altered server JS; verify out of band"],
 ];
 
 function makeCopyBtn(text, label = "Copy") {
@@ -201,6 +209,7 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
   const verifyCmd = `curl -sO ${origin}/brave-cli.mjs && node brave-cli.mjs verify-release --dns --github jonashertner/brave-new --check-assets`;
   const sendCmd = `printf 'secret' | node brave-cli.mjs seal --burn --sign-pq --json`;
   const mcpCmd = `node brave-cli.mjs mcp --server ${origin}`;
+  const fsMcpCmd = `node brave-cli.mjs fs mount-mcp ./my-files --lease "<BNE-LEASE-TOKEN>"`;
   const mcpUrl = `${origin}/mcp`;
   const mcpJsonSnippet = JSON.stringify({
     mcpServers: {
@@ -228,10 +237,11 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
   const hasShareTargetHint = typeof navigator !== "undefined" && /Android|Chrome|Chromium|Edg/i.test(navigator.userAgent || "") && !/Safari/i.test((navigator.userAgent || "").replace(/Chrome|Chromium|Edg/gi, ""));
 
   const paneLocal = el("div", { class: "method-pane", hidden: true },
-    el("p", { class: "body-muted", text: "Work completely air-gapped with brave-new-local.html (connect-src 'none'), script transfers with zero-dependency brave-cli.mjs (verify the release first), or connect AI agents via 12 local stdio MCP tools and opaque-ID-only remote POST /mcp." }),
+    el("p", { class: "body-muted", text: "Work completely air-gapped with brave-new-local.html (connect-src 'none'), script transfers and private file systems with zero-dependency brave-cli.mjs, or connect AI agents via 12 handoff MCP tools, 4 scoped bravefs tools (fs_list, fs_read, fs_search, fs_propose_write), and opaque-ID-only remote POST /mcp." }),
     el("div", { class: "cmd-row" }, el("code", { class: "mono", text: verifyCmd }), makeCopyBtn(verifyCmd)),
     el("div", { class: "cmd-row" }, el("code", { class: "mono", text: sendCmd }), makeCopyBtn(sendCmd)),
     el("div", { class: "cmd-row" }, el("code", { class: "mono", text: mcpCmd }), makeCopyBtn(mcpCmd)),
+    el("div", { class: "cmd-row" }, el("code", { class: "mono", text: fsMcpCmd }), makeCopyBtn(fsMcpCmd)),
     el("div", { class: "endpoint-grid" },
       el("a", { href: "/brave-new-local.html", download: "brave-new-local.html", class: "endpoint-pill", text: "brave-new-local.html" }),
       el("a", { href: "/brave-cli.mjs", download: "brave-cli.mjs", class: "endpoint-pill", text: "brave-cli.mjs" }),
@@ -241,6 +251,7 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
       el("a", { href: "/SKILL.md", class: "endpoint-pill", text: "/SKILL.md" }),
       el("a", { href: "/spec/bne2", class: "endpoint-pill", text: "/spec/bne2" }),
       el("a", { href: "/spec/pivault2", class: "endpoint-pill", text: "/spec/pivault2" }),
+      el("a", { href: "/spec/bravefs", class: "endpoint-pill", text: "/spec/bravefs" }),
       el("a", { href: "/proofs", class: "endpoint-pill", text: "/proofs" })
     ),
     el("details", { class: "quiet-details" },
@@ -305,7 +316,7 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
   mount.append(
     el("div", { class: "method-head" },
       el("div", {},
-        el("p", { class: "eyebrow mono", text: "Method · v1.0.1" }),
+        el("p", { class: "eyebrow mono", text: "Method · v2.0.0" }),
         el("h1", { class: "purpose-title", text: "How brave.new works" })
       )
     ),

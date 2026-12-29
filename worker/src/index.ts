@@ -79,6 +79,7 @@ const EARLY_HINTS_LINK = `</styles.css>; rel=preload; as=style, </art-seeds.avif
 const INFRA_DOCS: Record<string, { asset: string; contentType: string }> = {
   "/spec/bne2": { asset: "/_docs/BNE2-SPEC.md", contentType: "text/markdown; charset=utf-8" },
   "/spec/pivault2": { asset: "/_docs/PIVAULT2-SPEC.md", contentType: "text/markdown; charset=utf-8" },
+  "/spec/bravefs": { asset: "/_docs/BRAVEFS-SPEC.md", contentType: "text/markdown; charset=utf-8" },
   "/spec/agility": { asset: "/_docs/CRYPTO-AGILITY-REGISTRY.md", contentType: "text/markdown; charset=utf-8" },
   "/spec/test-vectors": { asset: "/_docs/bne2-pivault2-golden.json", contentType: "application/json; charset=utf-8" },
   "/proofs": { asset: "/_docs/BraveNewProtocol.lean", contentType: "text/plain; charset=utf-8" },
