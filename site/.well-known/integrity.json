@@ -13,9 +13,9 @@
       "sri": "sha256-p+WgezOxGmvT90/zCBWIBLBXgXKA0GMR3/wPSskdxqs="
     },
     "/views.css": {
-      "bytes": 27118,
-      "sha256": "46b8ae1bb69ff7e7c47d16f36f6aa77f25fd291a884032f480a12c09d2986a44",
-      "sri": "sha256-RriuG7af9+fEfRbzb2qnfyX9KRqIQDL0gKEsCdKYakQ="
+      "bytes": 28116,
+      "sha256": "10060c23732285afa82892c16e79e0e9c507eb3b6cf73121be3a7e3ce3451b5e",
+      "sri": "sha256-EAYMI3Miha+oKJLBbnng6cUH6zts9zEhvjp+PONFG14="
     },
     "/app.js": {
       "bytes": 17599,
@@ -138,14 +138,14 @@
       "sri": "sha256-h/CaiVwk4OJRiG4+Iuwo0fh6KTill8wCa44Y3Ov40N4="
     },
     "/brave-new-local.html": {
-      "bytes": 604965,
-      "sha256": "c5ea1c0b4e855fa94399c857699116be5f6fd2b8a2212bf26df7787150063149",
-      "sri": "sha256-xeocC06FX6lDmchXaZEWvl9v0riiISvybfd4cVAGMUk="
+      "bytes": 605963,
+      "sha256": "e6ce9af47cd1b4d31791cf2fb5e8b113caf5452c50f6a832bbb166c35ca8f746",
+      "sri": "sha256-5s6a9HzRtNMXkc8vteixE8r1RSxQ9qgyu7Fmw1yo90Y="
     },
     "/brave-cli.mjs": {
-      "bytes": 3327191,
-      "sha256": "89921ec99d1540b3eac22ed7267df48cfb65f4ef5c7322b1ef0f13e16bb9c300",
-      "sri": "sha256-iZIeyZ0VQLPqwi7XJn30jPtl9O9ccyKx7w8T4Wu5wwA="
+      "bytes": 3328963,
+      "sha256": "f3e5dbed3423e2246bdb963e13d9331b461bcd529df29f6b13dde8f77423e74e",
+      "sri": "sha256-8+Xb7TQj4iRr25Y+E9kzG0YbzVKd8p9rE93o93Qj504="
     },
     "/favicon.svg": {
       "bytes": 362,

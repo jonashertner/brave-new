@@ -948,7 +948,10 @@ test("F12 & F14: mobile CSS invariants, README 12-tool & pubkey alignment, plain
   assert.match(vcss, /\.burn-menu\.is-up/);
   assert.match(vcss, /\.stage-main\.has-open-menu/);
   assert.match(vcss, /\.method-card a\.inline-link\{white-space:nowrap\}/);
-  assert.match(vcss, /@media\(max-width:640px\)\{[\s\S]*\.paper-card,\.method-card\{[^}]*max-height:none;overflow:visible/);
+  assert.match(vcss, /@media\(max-width:640px\)\{[\s\S]*\.paper-card\{[^}]*max-height:none;overflow:visible/);
+  // Compact / short window (e.g. 520x580 PWA & 700x500 desktop): seg-capsule switches in-flow so it cannot overlap cards or footer
+  assert.match(vcss, /@media\(max-width:640px\) and \(max-height:700px\)\{[\s\S]*\.seg-capsule\{[^}]*position:static/);
+  assert.match(vcss, /@media\(max-height:680px\) and \(min-width:641px\)\{[\s\S]*\.foot\{[^}]*position:static/);
 
   const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
   assert.match(readme, /Send a private note or file\./);

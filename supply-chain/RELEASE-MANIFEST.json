@@ -4,13 +4,13 @@
   "hashAlgorithm": "SHA-256",
   "release": "1.0.0",
   "repo": "jonashertner/brave-new",
-  "releaseRoot": "0a2d44f4c795984408e8f5421125fc2f632551f85f07bf26bd07bfdf881d7c06",
-  "releaseSeal": "SEAL #0A2D-44F4",
+  "releaseRoot": "09b39eb30fe6ad03b699607bf1cc2e67ced97902cda9321d29c03b2a0aac8d51",
+  "releaseSeal": "SEAL #09B3-9EB3",
   "integritySchema": "brave.new/integrity/v3",
-  "integrityJsonSha256": "8e11535f85bfb725e531e97731011aa13e01350e72700349d23b0db965f4df59",
+  "integrityJsonSha256": "29eefff7d14f2b9ac405deebc2c1b88e92164ffd1e7d44a512c07b94182100de",
   "fileCount": 45,
   "dnsTxtHost": "_release.brave.new",
-  "dnsTxtRecord": "v=bne1; release=1.0.0; sha256=0a2d44f4c795984408e8f5421125fc2f632551f85f07bf26bd07bfdf881d7c06; repo=jonashertner/brave-new",
+  "dnsTxtRecord": "v=bne1; release=1.0.0; sha256=09b39eb30fe6ad03b699607bf1cc2e67ced97902cda9321d29c03b2a0aac8d51; repo=jonashertner/brave-new",
   "canonicalRule": "SHA-256(\"brave.new/release-root/v1\\n\" + sorted_paths.map(p => `${sha256}  ${bytes}  ${p}\\n`).join(\"\"))",
   "files": {
     "/.well-known/agent.json": {
@@ -79,14 +79,14 @@
       "sri": "sha256-jbjQidY4/FgKnSka98m8ndAd73TBLp3QyaDOnwJrJgU="
     },
     "/brave-cli.mjs": {
-      "bytes": 3327191,
-      "sha256": "89921ec99d1540b3eac22ed7267df48cfb65f4ef5c7322b1ef0f13e16bb9c300",
-      "sri": "sha256-iZIeyZ0VQLPqwi7XJn30jPtl9O9ccyKx7w8T4Wu5wwA="
+      "bytes": 3328963,
+      "sha256": "f3e5dbed3423e2246bdb963e13d9331b461bcd529df29f6b13dde8f77423e74e",
+      "sri": "sha256-8+Xb7TQj4iRr25Y+E9kzG0YbzVKd8p9rE93o93Qj504="
     },
     "/brave-new-local.html": {
-      "bytes": 604965,
-      "sha256": "c5ea1c0b4e855fa94399c857699116be5f6fd2b8a2212bf26df7787150063149",
-      "sri": "sha256-xeocC06FX6lDmchXaZEWvl9v0riiISvybfd4cVAGMUk="
+      "bytes": 605963,
+      "sha256": "e6ce9af47cd1b4d31791cf2fb5e8b113caf5452c50f6a832bbb166c35ca8f746",
+      "sri": "sha256-5s6a9HzRtNMXkc8vteixE8r1RSxQ9qgyu7Fmw1yo90Y="
     },
     "/crypto-accel.wasm": {
       "bytes": 3738,
@@ -219,9 +219,9 @@
       "sri": "sha256-TOrInHBkJtJPPdHgbdmFZ52h8AG1WHYua9k+9BzMhbo="
     },
     "/views.css": {
-      "bytes": 27118,
-      "sha256": "46b8ae1bb69ff7e7c47d16f36f6aa77f25fd291a884032f480a12c09d2986a44",
-      "sri": "sha256-RriuG7af9+fEfRbzb2qnfyX9KRqIQDL0gKEsCdKYakQ="
+      "bytes": 28116,
+      "sha256": "10060c23732285afa82892c16e79e0e9c507eb3b6cf73121be3a7e3ce3451b5e",
+      "sri": "sha256-EAYMI3Miha+oKJLBbnng6cUH6zts9zEhvjp+PONFG14="
     },
     "/wasm-accel.js": {
       "bytes": 10031,
