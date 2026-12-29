@@ -13,13 +13,21 @@ function el(tag, attrs = {}, ...children) {
   return n;
 }
 
-const COMPARE_ROWS = [
-  ["Zero-knowledge #fragment + dual cipher", "XChaCha20 + AES-256-GCM + SHA-512^SHA3-512 + WASM Argon2id on by default", "Account-based services require login; some tools verify passwords server-side"],
-  ["Key commitment + short-note padding", "CMT-4 + padding (343 B fixed short drop; larger files keep approximate size)", "Non-committing GCM or unpadded ciphertext length"],
-  ["Device-to-device streaming", "Encrypted server signaling to pair + BNE2-STREAM + CMT-4 (file bytes bypass server)", "Plaintext signaling or missing stream commitment"],
-  ["One-read link handling", "Preview-safe metadata + single server claim + same-tab password retry + retraction", "Link previews or typos can spend single-read links early"],
-  ["5-family PQ Receive (/to/) + 32 one-time keys", "X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344 + separate one-time keys", "Single-family classical or absent across ephemeral secret peers"],
-  ["Signatures, splits, proofs & DNS checks", "Ed25519 + SLH-DSA-SHAKE-256f + Shamir & 2-of-2 OTP + Lean proofs + dual-DoH check", "Unverified live server JavaScript without out-of-band reference"],
+const MODE_DECISION_ROWS = [
+  ["One-read link", "Encrypted ciphertext up to 50 MB", "Anyone with full link (+ password if set); 1 download attempt; keep your original"],
+  ["Timed link (1h / 24h / 7d)", "Encrypted ciphertext up to 50 MB", "Anyone with full link (+ password if set); up to 50 downloads; creator can withdraw"],
+  ["Offline .html file", "Nothing leaves this device", "Anyone with the saved .html file plus the separate unlock code or password"],
+  ["Receiving link (/to/)", "5-family PQ ciphertext up to 50 MB (or saved .pivault)", "Only the recipient's private key (.sec / sheet for timed & .pivault; device or .json backup for 1-read)"],
+  ["Direct transfer (/p/)", "Encrypted signaling only; file bytes travel peer-to-peer", "Anyone with #p2p link while sender tab stays open; supports >50 MB; no sender signatures"],
+];
+
+const BOUNDARY_ROWS = [
+  ["Encryption & key custody", "XChaCha20 + AES-256-GCM + SHA-512^SHA3-512 + Argon2id; #fragment key never sent in HTTP", "Anyone who receives the full link can open it unless a password or /to/ recipient key is used"],
+  ["Size & commitment", "CMT-4 key commitment + 256 B short-note floor (343 B fixed short drop)", "Larger files still reveal approximate size; keep originals until recipient confirms recovery"],
+  ["One-read link lifecycle", "Preview-safe metadata + single server claim + same-tab password retry + retraction", "A network drop after server commit can still spend the one download; R2 purge runs asynchronously with alarm retry"],
+  ["Receiving links (/to/)", "5-family PQ (X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344) + 32 one-time keys", "Back up both the permanent .sec / sheet AND one-time .json keys before sharing your address"],
+  ["Direct transfer (/p/)", "Encrypted server signaling to pair + BNE2-STREAM + CMT-4 (file bytes bypass server)", "WebRTC exposes peer IPs to the connected peer and STUN server; use standard /s/ or offline .html for Tor IP privacy"],
+  ["Code verification", "Fresh SHA-256 manifest checks + 10 local crypto self-tests + dual-DoH DNSSEC check", "A compromised browser, extension, or unverified server JS cannot be defeated by in-page checks alone; verify out of band"],
 ];
 
 function makeCopyBtn(text, label = "Copy") {
@@ -43,18 +51,13 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
 
   const origin = location.origin;
 
-  // Sub-tab 1: Practical boundaries first, then cryptographic design
+  // Sub-tab 1: Mode decision table first, then cryptographic design
+  const modeTbl = el("table", { class: "cmp-table" },
+    el("thead", {}, el("tr", {}, el("th", { text: "Mode" }), el("th", { text: "Leaves device" }), el("th", { text: "Access & recovery" }))),
+    el("tbody", {}, ...MODE_DECISION_ROWS.map(([a, b, c]) => el("tr", {}, el("td", { text: a }), el("td", { text: b }), el("td", { text: c }))))
+  );
   const paneMath = el("div", { class: "method-pane" },
-    el("div", { class: "boundary-grid" },
-      el("div", { class: "boundary-col" },
-        el("h3", { class: "mono", text: "Who can open a link & when a read is spent" }),
-        el("p", { text: "A standard link contains the unlock key after #, so anyone with the full link and any password can open it. Link previews do not spend a one-read link, but clicking Use my one download spends it on the server, even if a transfer failure interrupts delivery. Keep your own copy until the recipient confirms it opened." })
-      ),
-      el("div", { class: "boundary-col" },
-        el("h3", { class: "mono", text: "Keep a recoverable copy & outside limits" }),
-        el("p", { text: "Use Save offline for a local .html copy that needs no server. Recipients can still copy or photograph opened content. A compromised device, extension or modified web app can expose data; compare hashes against a trusted release or use the offline app." })
-      )
-    ),
+    modeTbl,
     el("ol", { class: "method-steps" },
       el("li", {},
         el("span", { class: "step-idx mono", text: "01" }),
@@ -97,22 +100,23 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
     )
   );
 
-  // Sub-tab 2: Compare (6-row global benchmark)
+  // Sub-tab 2: Honest boundaries & metadata disclosure (no unsupported third-party product comparisons)
   const cmpTbl = el("table", { class: "cmp-table" },
-    el("thead", {}, el("tr", {}, el("th", { text: "Capability" }), el("th", { text: "brave.new" }), el("th", { text: "Apple / Proton / Wormhole / Bitwarden / PrivateBin" }))),
-    el("tbody", {}, ...COMPARE_ROWS.map(([a, b, c]) => el("tr", {}, el("td", { text: a }), el("td", { text: b }), el("td", { text: c }))))
+    el("thead", {}, el("tr", {}, el("th", { text: "Area" }), el("th", { text: "What brave.new provides" }), el("th", { text: "Limits & operational notes" }))),
+    el("tbody", {}, ...BOUNDARY_ROWS.map(([a, b, c]) => el("tr", {}, el("td", { text: a }), el("td", { text: b }), el("td", { text: c }))))
   );
   const paneCompare = el("div", { class: "method-pane", hidden: true },
     cmpTbl,
     el("p", { class: "guide-note" },
-      el("strong", { text: "Honest boundaries: " }),
-      "Hosted drops cap at 50 MB; larger files use direct device-to-device streaming (encrypted server signaling pairs the devices while file bytes travel directly; keep the tab open until confirmed). WebRTC reveals peer IP addresses to the connected peer and STUN server; for Tor IP anonymity, use standard /s/ links, Save offline, or a self-hosted Tor .onion service."
+      el("strong", { text: "Service metadata & retention: " }),
+      "Hosted drops expose request timing, opaque IDs, ciphertext byte size, expiry policy, and hashed IP rate-limit counters to the Worker. Error logs redact dynamic IDs into route templates (/:id). Recipients can still copy or photograph opened content."
     )
   );
 
-  // Sub-tab 3: Local & Agents (1-click copy commands + endpoints + PWA)
-  const cliCmd = `curl -sO ${origin}/brave-cli.mjs && node brave-cli.mjs verify-release --dns && printf 'secret' | node brave-cli.mjs seal --burn --sign-pq`;
-  const shamirCmd = `node brave-cli.mjs split "<key>" --otp && node brave-cli.mjs mcp --server ${origin}`;
+  // Sub-tab 3: Local & Agents (verifier setup separated from sending commands)
+  const verifyCmd = `curl -sO ${origin}/brave-cli.mjs && node brave-cli.mjs verify-release --dns --github jonashertner/brave-new --check-assets`;
+  const sendCmd = `printf 'secret' | node brave-cli.mjs seal --burn --sign-pq --json`;
+  const mcpCmd = `node brave-cli.mjs mcp --server ${origin}`;
   const mcpUrl = `${origin}/mcp`;
   const mcpJsonSnippet = JSON.stringify({
     mcpServers: {
@@ -137,11 +141,13 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
   const macQuickActionCmd = `node ~/brave-cli.mjs seal --file "$@" --burn --no-qr | head -n1 | pbcopy`;
   const torCliCmd = `ALL_PROXY=socks5h://127.0.0.1:9050 node brave-cli.mjs seal --burn`;
   const torrcSnippet = `HiddenServiceDir /var/lib/tor/brave-new/\nHiddenServiceVersion 3\nHiddenServicePort 80 127.0.0.1:8787`;
+  const hasShareTargetHint = typeof navigator !== "undefined" && /Android|Chrome|Chromium|Edg/i.test(navigator.userAgent || "") && !/Safari/i.test((navigator.userAgent || "").replace(/Chrome|Chromium|Edg/gi, ""));
 
   const paneLocal = el("div", { class: "method-pane", hidden: true },
-    el("p", { class: "body-muted", text: "Run air-gapped with brave-new-local.html (connect-src 'none'), automate with zero-dep brave-cli.mjs, or wire AI agents via prompt-injection-guarded stdio MCP and metadata-only POST /mcp." }),
-    el("div", { class: "cmd-row" }, el("code", { class: "mono", text: cliCmd }), makeCopyBtn(cliCmd)),
-    el("div", { class: "cmd-row" }, el("code", { class: "mono", text: shamirCmd }), makeCopyBtn(shamirCmd)),
+    el("p", { class: "body-muted", text: "Run air-gapped with brave-new-local.html (connect-src 'none'), automate with zero-dep brave-cli.mjs (verify release provenance first), or wire AI agents via 12 local stdio MCP tools and opaque-ID-only remote POST /mcp." }),
+    el("div", { class: "cmd-row" }, el("code", { class: "mono", text: verifyCmd }), makeCopyBtn(verifyCmd)),
+    el("div", { class: "cmd-row" }, el("code", { class: "mono", text: sendCmd }), makeCopyBtn(sendCmd)),
+    el("div", { class: "cmd-row" }, el("code", { class: "mono", text: mcpCmd }), makeCopyBtn(mcpCmd)),
     el("div", { class: "endpoint-grid" },
       el("a", { href: "/brave-new-local.html", download: "brave-new-local.html", class: "endpoint-pill", text: "brave-new-local.html" }),
       el("a", { href: "/brave-cli.mjs", download: "brave-cli.mjs", class: "endpoint-pill", text: "brave-cli.mjs" }),
@@ -156,19 +162,24 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
     el("details", { class: "quiet-details" },
       el("summary", { text: "Copy-paste MCP config (Claude Desktop, Cursor, Codex, Antigravity) & CLI exit codes" }),
       el("div", { class: "auditor-content" },
-        el("p", { class: "caption", text: "Claude Desktop, Cursor, and Antigravity (mcpServers JSON; online seal_to_recipient plus 5 air-gapped zero-network tools: seal_offline_html, open_offline_html, pq_seal_offline, pq_open_offline, inspect_offline_file):" }),
+        el("p", { class: "caption", text: "Claude Desktop, Cursor, and Antigravity (mcpServers JSON; 12 local tools: seal_secret, claim_secret, create_offline_envelope, create_pq_identity, seal_to_recipient, open_pivault, inspect_envelope, plus 5 air-gapped tools: seal_offline_html, open_offline_html, pq_seal_offline, pq_open_offline, inspect_offline_file):" }),
         el("pre", { class: "code-block", text: mcpJsonSnippet }),
         makeCopyBtn(mcpJsonSnippet, "Copy MCP JSON"),
         el("p", { class: "caption", text: "Codex (~/.codex/config.toml):" }),
         el("pre", { class: "code-block", text: codexTomlSnippet }),
         makeCopyBtn(codexTomlSnippet, "Copy Codex TOML"),
-        el("p", { class: "caption", text: "Offline CLI & exit codes (all subcommands support --json): seal --offline vault.html · inspect-file vault.html · open vault.html --secret <key> --out-dir ./out. Exit codes: 0 ok · 2 invalid input · 3 not found/burned · 4 wrong password/tamper · 5 network/rate-limit · 6 signer mismatch." })
+        el("p", { class: "caption", text: "Offline CLI & exit codes (all subcommands support --json): seal --offline vault.html · inspect-file vault.html · open vault.html --secret <key> --out ./out. Exit codes: 0 ok · 2 invalid input · 3 not found/burned · 4 wrong password/tamper · 5 network/rate-limit · 6 signer mismatch." })
       )
     ),
     el("details", { class: "quiet-details" },
-      el("summary", { text: "Apple Shortcut, macOS Quick Action & Tor .onion recipes" }),
+      el("summary", { text: "Installed app sharing, macOS Quick Action & Tor .onion recipes" }),
       el("div", { class: "auditor-content" },
-        el("p", { class: "caption", text: "Apple Shortcut (iOS/macOS): Install brave.new as a PWA to appear directly in the OS Share Sheet (100% local Service Worker handoff, 0 bytes uploaded until Seal), or create a Shortcut with 'Run Shell Script' below." }),
+        el("p", {
+          class: "caption",
+          text: hasShareTargetHint
+            ? "Installed app sharing: On supported Chromium browsers, installing brave.new adds it to the OS Share Sheet so the shared payload stays in the local Service Worker on this device until you click Seal."
+            : "Installed app sharing: OS Share Sheet integration requires a browser supporting Web Share Target (such as Android Chrome or desktop Chromium). On Safari/iOS/macOS, use the Finder Quick Action or Shortcuts shell command below.",
+        }),
         el("p", { class: "caption", text: "macOS Finder Quick Action (Automator / Shortcuts -> Run Shell Script, pass input as arguments):" }),
         el("div", { class: "cmd-row" }, el("code", { class: "mono", text: macQuickActionCmd }), makeCopyBtn(macQuickActionCmd)),
         el("p", { class: "caption", text: "Tor CLI routing (requires Node proxy or torsocks; zero WebRTC leaks):" }),
@@ -187,8 +198,8 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
   );
 
   const tabs = [
-    ["math", "Math", paneMath],
-    ["compare", "Compare", paneCompare],
+    ["math", "Modes & Math", paneMath],
+    ["compare", "Boundaries", paneCompare],
     ["local", "Local & Agents", paneLocal],
   ];
   const btns = {};

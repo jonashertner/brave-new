@@ -11,6 +11,8 @@ import worker, {
   VaultInboxDO,
   VaultQuotaDO,
   getStrictCsp,
+  redactErrorMessage,
+  redactRoutePath,
   validateCiphertextHeader,
 } from "../src/index.ts";
 const STRICT_CSP = getStrictCsp();
@@ -352,8 +354,14 @@ test("Live remote POST /mcp: initialize, tools/list, and all 4 zero-knowledge to
   const pkUp = await worker.fetch(new Request("https://brave.new/api/v1/pubkeys", { method: "POST", headers: { "X-Brave-Label": "Agent Box" }, body: kp.pubFile }), env, ctx);
   const { id: pubId } = await pkUp.json();
 
-  // Tool 1: check_envelope (must NOT burn!)
-  const chk = await (await rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "check_envelope", arguments: { id: `https://brave.new/s/${blobId}#k.ignored` } } })).json();
+  // Tool 1: check_envelope (accepts ONLY opaque ID; rejects full URLs/fragments with HTTP 400 and never burns)
+  const badUrlRes = await rpc({ jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "check_envelope", arguments: { id: `https://brave.new/s/${blobId}#k.SECRET_FRAGMENT_MARKER` } } });
+  assert.equal(badUrlRes.status, 400, "remote check_envelope MUST reject full URLs/fragments with HTTP 400");
+  const badUrlTxt = await badUrlRes.text();
+  assert.equal(badUrlTxt.includes("SECRET_FRAGMENT_MARKER"), false, "400 error MUST NOT echo fragment/key material");
+  assert.equal(r2.has(`v2/${blobId}`), true, "rejected check_envelope call MUST NEVER burn blob");
+
+  const chk = await (await rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "check_envelope", arguments: { id: blobId } } })).json();
   assert.equal(chk.result.isError, false);
   assert.equal(chk.result.structuredContent.exists, true);
   assert.equal(chk.result.structuredContent.ciphertextSha256, expectedSha);
@@ -1174,4 +1182,100 @@ test("Worker retraction during R2 acquisition wins before the claim is committed
   assert.equal(result.status, 404);
   await flush();
   assert.equal(r2.has(`v2/${id}`), false);
+});
+
+test("Predeploy 04/07/14: remote MCP rejects URLs/fragments, 503 differentiates pre-commit vs uncertain, Worker logs redact dynamic IDs", async () => {
+  const { env, ctx, r2, flush } = createMockEnv();
+  const { ciphertext } = await bne2.sealSymmetric(bne2.packEnvelope({ note: "audit-worker" }));
+  const up = await worker.fetch(new Request("https://brave.new/api/v1/blobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream", "X-Brave-Burn": "true", "X-Brave-Ttl": "600" },
+    body: ciphertext,
+  }), env, ctx);
+  assert.equal(up.status, 201);
+  const { id: blobId } = await up.json();
+
+  // Finding 04: tools/list advertises opaque ID only (no url param) and rejects URLs/fragments/slashes/queries
+  const rpc = (body) => worker.fetch(new Request("https://brave.new/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Accept": "application/json, text/event-stream" },
+    body: JSON.stringify(body),
+  }), env, ctx);
+  const listRes = await (await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" })).json();
+  const chkSchema = listRes.result.tools.find((t) => t.name === "check_envelope").inputSchema;
+  assert.equal("url" in chkSchema.properties, false, "remote check_envelope must not accept url");
+  assert.match(chkSchema.properties.id.pattern, /^\^\[A-Za-z0-9_-\]/);
+  for (const bad of [
+    `https://brave.new/s/${blobId}#k.DO_NOT_ECHO_ME`,
+    `/s/${blobId}`,
+    `${blobId}?foo=bar`,
+    `${blobId}#k.SECRET_TAIL`,
+  ]) {
+    const r = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "check_envelope", arguments: { id: bad } } });
+    assert.equal(r.status, 400, `Expected 400 for ${bad}`);
+    const t = await r.text();
+    assert.equal(t.includes("DO_NOT_ECHO_ME"), false);
+    assert.equal(t.includes("SECRET_TAIL"), false);
+  }
+  // OpenAPI & llms.txt do not claim every 503 is safe to retry
+  const oa = await (await worker.fetch(new Request("https://brave.new/api/openapi.json"), env, ctx)).text();
+  assert.equal(oa.includes("503 is safe to retry"), false);
+  assert.match(oa, /X-Brave-Claim-Outcome/);
+
+  // Finding 07: pre-commit R2 failure returns 503 with X-Brave-Claim-Outcome: not-claimed and preserves drop
+  const origGet = r2.get;
+  r2.get = async () => { throw new Error(`R2 transient read error for v2/${blobId}`); };
+  const preFail = await worker.fetch(new Request(`https://brave.new/api/v1/blobs/${blobId}/claim`, { method: "POST" }), env, ctx);
+  assert.equal(preFail.status, 503);
+  assert.equal(preFail.headers.get("X-Brave-Claim-Outcome"), "not-claimed");
+  r2.get = origGet;
+  // Drop is still available
+  const metaStill = await worker.fetch(new Request(`https://brave.new/api/v1/blobs/${blobId}/meta`), env, ctx);
+  assert.equal(metaStill.status, 200);
+
+  // Finding 07: commit DO exception returns 503 with X-Brave-Claim-Outcome: uncertain
+  const rec = env.VAULT_BLOB_DO.instances.get(blobId);
+  const origDoFetch = rec.instance.fetch.bind(rec.instance);
+  rec.instance.fetch = async (req) => {
+    if (new URL(req.url).pathname === "/claim") throw new Error("DO commit link dropped");
+    return origDoFetch(req);
+  };
+  const uncFail = await worker.fetch(new Request(`https://brave.new/api/v1/blobs/${blobId}/claim`, { method: "POST" }), env, ctx);
+  assert.equal(uncFail.status, 503);
+  assert.equal(uncFail.headers.get("X-Brave-Claim-Outcome"), "uncertain");
+  rec.instance.fetch = origDoFetch;
+
+  // Finding 14: route & error redaction helpers + console.error during failed cleanup never emit raw IDs
+  const synBlob = "SYNTH_BLOB_ID_998877665544";
+  const synPub = "SYNTH_PUB_ID_112233445566";
+  const synP2p = "SYNTH_P2P_ID_AABBCCDDEEFF";
+  assert.equal(redactRoutePath(`/api/v1/blobs/${synBlob}/claim`), "/api/v1/blobs/:id/claim");
+  assert.equal(redactRoutePath(`/api/v1/pubkeys/${synPub}/prekeys/pop`), "/api/v1/pubkeys/:id/prekeys/pop");
+  assert.equal(redactRoutePath(`/api/v1/p2p/${synP2p}/answer`), "/api/v1/p2p/:id/answer");
+  assert.equal(redactRoutePath(`/s/${synBlob}`), "/s/:id");
+  const redactedErr = redactErrorMessage(`failed on v2/${synBlob} /api/v1/p2p/${synP2p}/offer#k.SECRETKEY123456`);
+  assert.equal(redactedErr.includes(synBlob), false);
+  assert.equal(redactedErr.includes(synP2p), false);
+  assert.equal(redactedErr.includes("SECRETKEY123456"), false);
+
+  const logged = [];
+  const origErr = console.error;
+  console.error = (...args) => logged.push(args.map(String).join(" "));
+  const origDel = r2.delete;
+  r2.delete = async (key) => { throw new Error(`delete failed for ${key}`); };
+  try {
+    const okClaim = await worker.fetch(new Request(`https://brave.new/api/v1/blobs/${blobId}/claim`, { method: "POST" }), env, ctx);
+    assert.equal(okClaim.status, 200);
+    assert.equal(okClaim.headers.get("X-Brave-Claim-Outcome"), "claimed");
+    await okClaim.arrayBuffer();
+    await flush();
+  } finally {
+    console.error = origErr;
+    r2.delete = origDel;
+  }
+  assert.ok(logged.length >= 1, "expected cleanup failure to be logged");
+  for (const line of logged) {
+    assert.equal(line.includes(blobId), false, `Worker log leaked raw blobId: ${line}`);
+    assert.match(line, /\/api\/v1\/blobs\/:id\/claim/);
+  }
 });

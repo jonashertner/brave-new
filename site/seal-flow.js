@@ -99,13 +99,14 @@ export async function openWireProofModal(ciphertextBytes, meta = {}) {
 
   body.append(
     el("div", { class: "proof-col is-local" },
-      el("span", { class: "proof-title is-jade", text: "Zero-knowledge wire guarantee" }),
-      el("p", { class: "caption", text: "0 plaintext bytes · 0 filename bytes · 0 key bytes transmitted to any server." }),
+      el("span", { class: "proof-title is-jade", text: "Local ciphertext inspection" }),
+      el("p", { class: "caption", text: "Measured on the encrypted buffer prepared in this tab (header, padding bucket, and byte distribution). This inspector examines only the local buffer; it does not monitor all browser or OS network traffic." }),
       meta.keyDisplay ? el("div", { class: "shield-box", text: `Local key: ${meta.keyDisplay}` }) : null
     ),
     el("div", { class: "proof-col" },
-      el("span", { class: "proof-title", text: "Cryptographic telemetry" }),
+      el("span", { class: "proof-title", text: "Ciphertext buffer telemetry" }),
       dl,
+      el("p", { class: "caption", text: "Buffer byte entropy (values near 8.0 bits/byte are expected for encrypted bytes)." }),
       barSvg
     ),
     el("div", { class: "proof-col" },
@@ -115,6 +116,54 @@ export async function openWireProofModal(ciphertextBytes, meta = {}) {
   );
   dlg._ret = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   dlg.showModal();
+}
+
+export function clearReceiptSecrets($, st) {
+  cancelClipboardTimer();
+  const cur = st.last;
+  if (cur) {
+    cur.ciphertext?.fill(0);
+    cur.keyBytes?.fill(0);
+    cur.rawPlain?.fill(0);
+    cur.deleteToken = null;
+    cur.shareUrl = null;
+    cur.keyBytes = null;
+    cur.ciphertext = null;
+    cur.rawPlain = null;
+    cur.offlineFile = null;
+    cur.code = null;
+    cur.keyDisplay = null;
+    cur.fn = null;
+  }
+  const clrText = (id) => { const n = $(id); if (n) n.textContent = ""; };
+  const clrVal = (id) => { const n = $(id); if (n) n.value = ""; };
+  const hide = (id) => { const n = $(id); if (n) n.hidden = true; };
+  const disable = (id) => {
+    const n = $(id);
+    if (!n) return;
+    n.disabled = true;
+    n.classList?.remove?.("is-on");
+    n.setAttribute?.("aria-expanded", "false");
+  };
+  clrVal("sealed-output");
+  clrText("cli-open-cmd");
+  clrText("cli-meta-cmd");
+  clrText("qr-wrap");
+  clrText("shamir-drawer");
+  clrText("qr-dialog-svg");
+  clrText("wire-proof-body");
+  for (const dlgId of ["qr-dialog", "wire-proof-dialog"]) {
+    const dlg = $(dlgId);
+    if (dlg?.open) { try { dlg.close(); } catch {} }
+  }
+  for (const id of [
+    "sealed-copy-bar", "qr-panel", "shamir-drawer", "burn-now-btn", "copied-badge",
+    "offline-key-note", "cli-drawer", "clip-countdown", "two-ch-quick-btn", "cli-toggle-btn",
+  ]) hide(id);
+  for (const id of [
+    "qr-toggle-btn", "verify-toggle-btn", "shamir-toggle-btn", "backup-html-btn",
+    "cli-toggle-btn", "copy-sealed-btn", "share-sealed-btn", "cli-copy-open", "cli-copy-meta",
+  ]) disable(id);
 }
 
 function wireSealedOnce($, st, onNewDrop) {
@@ -195,8 +244,11 @@ function wireSealedOnce($, st, onNewDrop) {
     $(b).classList.toggle("is-on", o);
     $(b).setAttribute("aria-expanded", String(o));
   };
-  on("qr-toggle-btn", "click", () => tog("qr-panel", "qr-toggle-btn"));
-  on("cli-toggle-btn", "click", () => tog("cli-drawer", "cli-toggle-btn"));
+  on("qr-toggle-btn", "click", () => { if (!$("qr-toggle-btn").disabled) tog("qr-panel", "qr-toggle-btn"); });
+  on("cli-toggle-btn", "click", () => {
+    if ($("cli-toggle-btn").disabled || !($("cli-open-cmd")?.textContent)) return;
+    tog("cli-drawer", "cli-toggle-btn");
+  });
   on("verify-toggle-btn", "click", () => {
     if (!st.last?.ciphertext) return;
     openWireProofModal(st.last.ciphertext, {
@@ -209,6 +261,7 @@ function wireSealedOnce($, st, onNewDrop) {
     });
   });
   on("shamir-toggle-btn", "click", async () => {
+    if ($("shamir-toggle-btn").disabled || !st.last?.keyBytes) return;
     tog("shamir-drawer", "shamir-toggle-btn");
     if (!$("shamir-drawer").hidden && st.last?.keyBytes) {
       await renderShamirSplit($("shamir-drawer"), st.last.keyBytes, { shareUrl: st.last.shareUrl || "", defaultTab: st.last.shareUrl ? "twoch" : "shamir" });
@@ -221,10 +274,17 @@ function wireSealedOnce($, st, onNewDrop) {
     $("shamir-toggle-btn").setAttribute("aria-expanded", "true");
     await renderShamirSplit($("shamir-drawer"), st.last.keyBytes, { shareUrl: st.last.shareUrl || "", defaultTab: "twoch" });
   });
-  on("cli-copy-open", "click", () => bne2.copyText($("cli-open-cmd").textContent));
-  on("cli-copy-meta", "click", () => bne2.copyText($("cli-meta-cmd").textContent));
+  on("cli-copy-open", "click", () => {
+    const t = $("cli-open-cmd")?.textContent;
+    if (t) bne2.copyText(t);
+  });
+  on("cli-copy-meta", "click", () => {
+    const t = $("cli-meta-cmd")?.textContent;
+    if (t) bne2.copyText(t);
+  });
 
   const copySealed = async () => {
+    if ($("copy-sealed-btn")?.disabled) return;
     const val = $("sealed-output").value;
     if (!val) return;
     const ok = await bne2.copyText(val);
@@ -234,6 +294,7 @@ function wireSealedOnce($, st, onNewDrop) {
   on("copy-sealed-btn", "click", (e) => { e.stopPropagation(); copySealed(); });
   on("sealed-copy-bar", "click", (e) => {
     if (e.target.closest("#share-sealed-btn")) return;
+    if (!$("sealed-output").value || $("copy-sealed-btn")?.disabled) return;
     $("sealed-output").select();
     copySealed();
   });
@@ -245,6 +306,7 @@ function wireSealedOnce($, st, onNewDrop) {
   });
   on("share-sealed-btn", "click", (e) => {
     e.stopPropagation();
+    if ($("share-sealed-btn")?.disabled) return;
     if (st.last?.shareUrl) {
       navigator.share?.({ title: "Private link · brave.new", url: st.last.shareUrl }).catch(() => {});
     } else if (st.last?.offlineFile && typeof navigator.share === "function") {
@@ -255,8 +317,12 @@ function wireSealedOnce($, st, onNewDrop) {
     const cur = st.last;
     if (!cur?.blobId || !cur?.deleteToken) return;
     const btn = $("burn-now-btn");
+    if (btn.disabled) return;
     btn.disabled = true;
-    btn.textContent = "Burning...";
+    btn.textContent = "Withdrawing...";
+    const shareIds = ["copy-sealed-btn", "share-sealed-btn", "cli-toggle-btn", "qr-toggle-btn", "shamir-toggle-btn", "two-ch-quick-btn", "backup-html-btn", "verify-toggle-btn"];
+    const prevDisabled = new Map(shareIds.map((id) => [id, Boolean($(id)?.disabled)]));
+    for (const id of shareIds) { if ($(id)) $(id).disabled = true; }
     try {
       const res = await fetch(`/api/v1/blobs/${encodeURIComponent(cur.blobId)}`, {
         method: "DELETE",
@@ -266,29 +332,18 @@ function wireSealedOnce($, st, onNewDrop) {
         const b = await res.json().catch(() => ({}));
         throw new Error(b.error || `Could not burn (${res.status})`);
       }
-      cancelClipboardTimer();
+      if (st.last !== cur) return;
       const sha = cur.ciphertextSha256;
-      cur.ciphertext?.fill(0);
-      cur.keyBytes?.fill(0);
-      cur.rawPlain?.fill(0);
-      cur.deleteToken = null;
-      cur.shareUrl = null;
-      cur.keyBytes = null;
-      $("two-ch-quick-btn").hidden = true;
+      clearReceiptSecrets($, st);
       if (sha) $("seal-stamp-slot").innerHTML = renderSealSvg(sha, { broken: true, tone: "burn" });
       $("sealed-heading").textContent = "Link withdrawn.";
-      $("sealed-summary").textContent = "This link no longer works. Anyone who already saved a copy can keep it.";
-      $("sealed-output").value = "";
-      for (const id of [
-        "sealed-copy-bar", "qr-panel", "shamir-drawer", "burn-now-btn", "copied-badge",
-        "offline-key-note", "cli-drawer", "clip-countdown",
-      ]) $(id).hidden = true;
-      for (const id of ["qr-toggle-btn", "verify-toggle-btn", "shamir-toggle-btn", "backup-html-btn"]) {
-        $(id).disabled = true;
-      }
+      $("sealed-summary").textContent = "This link no longer works. All local link, QR, split-piece, and terminal command copies have been cleared from this card. Anyone who already saved a copy can keep it.";
     } catch (e) {
-      $("offline-key-note").textContent = e.message || "Could not burn right now.";
-      $("offline-key-note").hidden = false;
+      if (st.last === cur) {
+        for (const [id, was] of prevDisabled) { if ($(id)) $(id).disabled = was; }
+        $("offline-key-note").textContent = e.message || "Could not withdraw right now. The link may still be active on the server.";
+        $("offline-key-note").hidden = false;
+      }
     } finally {
       btn.disabled = false;
       btn.textContent = "Burn now";
@@ -421,28 +476,38 @@ function fillReceipt($, st, { sealed, mode, hasPass, keyDisplay, endpoint, blobI
     $("signed-badge").hidden = true;
   }
   $("sealed-copy-bar").hidden = false;
-  for (const id of ["qr-toggle-btn", "verify-toggle-btn", "shamir-toggle-btn", "backup-html-btn"]) {
-    $(id).disabled = false;
+  for (const id of [
+    "qr-toggle-btn", "verify-toggle-btn", "shamir-toggle-btn", "backup-html-btn",
+    "cli-toggle-btn", "copy-sealed-btn", "share-sealed-btn", "cli-copy-open", "cli-copy-meta",
+  ]) {
+    if ($(id)) $(id).disabled = false;
   }
   $("shamir-drawer").hidden = true;
+  $("shamir-drawer").textContent = "";
   $("shamir-toggle-btn").classList.remove("is-on");
   $("shamir-toggle-btn").setAttribute("aria-expanded", "false");
   $("shamir-toggle-btn").disabled = !sealed.keyBytes;
   if ($("two-ch-quick-btn")) $("two-ch-quick-btn").hidden = !(mode !== "offline" && sealed.keyBytes && shareUrl);
   $("cli-drawer").hidden = true;
+  $("cli-toggle-btn").hidden = false;
   $("cli-toggle-btn").classList.remove("is-on");
+  $("cli-toggle-btn").setAttribute("aria-expanded", "false");
 
   if (mode === "offline") {
-    $("cli-open-cmd").textContent = hasPass ? `node brave-cli.mjs open "${fn}" --pass "<password>"` : `node brave-cli.mjs open "${fn}" --key "${keyDisplay}"`;
+    $("cli-open-cmd").textContent = hasPass
+      ? `node brave-cli.mjs open "${fn}" --pass "<password>" --out ./files`
+      : `node brave-cli.mjs open "${fn}" --key "${keyDisplay}" --out ./files`;
     $("cli-meta-row").hidden = true;
   } else {
-    $("cli-open-cmd").textContent = hasPass ? `node brave-cli.mjs open "${shareUrl}" --pass "<password>"` : `node brave-cli.mjs open "${shareUrl}"`;
+    $("cli-open-cmd").textContent = hasPass
+      ? `node brave-cli.mjs open "${shareUrl}" --pass "<password>" --out ./files`
+      : `node brave-cli.mjs open "${shareUrl}" --out ./files`;
     $("cli-meta-cmd").textContent = `curl -s "${location.origin}/api/v1/blobs/${blobId}/meta"`;
     $("cli-meta-row").hidden = false;
   }
 }
 
-export async function saveOfflineEnvelope($, st, rawPlain, pass, originalBytes = null, authMeta = null) {
+export async function saveOfflineEnvelope($, st, rawPlain, pass, originalBytes = null, authMeta = null, isStale = null) {
   const sealed = await sealSymmetricOffloaded(rawPlain, {
     offline: true,
     passphrase: pass,
@@ -450,9 +515,20 @@ export async function saveOfflineEnvelope($, st, rawPlain, pass, originalBytes =
     dualCipher: true,
   });
   rawPlain.fill(0);
+  if (isStale?.()) {
+    sealed.ciphertext.fill(0);
+    sealed.keyBytes?.fill(0);
+    return { ok: false, aborted: true, error: "Operation cleared before completion." };
+  }
   const { buildOfflineHtml } = await import("./offline-envelope.js");
   const fn = `brave-drop-${new Date().toISOString().slice(0, 10)}.html`;
   const htmlBytes = ENC.encode(buildOfflineHtml(sealed.ciphertext, { hasPassphrase: Boolean(pass), sealHex: sealed.ciphertextSha256 }));
+  if (isStale?.()) {
+    sealed.ciphertext.fill(0);
+    sealed.keyBytes?.fill(0);
+    htmlBytes.fill(0);
+    return { ok: false, aborted: true, error: "Operation cleared before completion." };
+  }
   bne2.triggerDownload(htmlBytes, fn, "text/html;charset=utf-8");
   const offlineFile = typeof File === "function" ? new File([htmlBytes], fn, { type: "text/html" }) : null;
   const canShareOfflineFile = Boolean(
@@ -474,44 +550,47 @@ export async function saveOfflineEnvelope($, st, rawPlain, pass, originalBytes =
   $("share-sealed-btn").hidden = !canShareOfflineFile;
   $("burn-now-btn").hidden = true;
   $("qr-panel").hidden = true;
-  $("sealed-heading").textContent = "Offline file saved.";
+  $("sealed-heading").textContent = "Offline file download started.";
 
   if (pass) {
     $("sealed-output").value = fn;
     $("copy-sealed-btn").hidden = true;
-    $("offline-key-note").hidden = true;
+    $("offline-key-note").textContent = "Confirm the file saved on your device and keep your original until the recipient confirms they can open it with the password.";
+    $("offline-key-note").hidden = false;
     $("qr-toggle-btn").disabled = true;
-    $("sealed-summary").textContent = `Sealed locally (${bne2.formatBytes(sealed.ciphertext.byteLength)}) · Password-protected · Nothing sent online`;
+    $("sealed-summary").textContent = `Sealed locally (${bne2.formatBytes(sealed.ciphertext.byteLength)}) · Password required · Nothing uploaded`;
   } else {
     $("sealed-output").value = code;
     $("copy-sealed-btn").hidden = false;
     $("copy-sealed-btn").textContent = "Copy";
     $("copied-badge").hidden = !(await bne2.copyText(code));
-    $("sealed-summary").textContent = `Sealed locally (${bne2.formatBytes(sealed.ciphertext.byteLength)}) · Nothing left your device`;
-    $("offline-key-note").textContent = "Save this unlock code separately. The file cannot open without it.";
+    $("sealed-summary").textContent = `Sealed locally (${bne2.formatBytes(sealed.ciphertext.byteLength)}) · Nothing uploaded · Confirm download saved`;
+    $("offline-key-note").textContent = "Save this unlock code separately from the .html file and confirm the recipient can open it before deleting your original.";
     $("offline-key-note").hidden = false;
     try {
       $("qr-wrap").innerHTML = (await import("./qr.js")).renderQrSvg(code);
       $("qr-toggle-btn").disabled = false;
     } catch { $("qr-toggle-btn").disabled = true; }
   }
-  return { mode: "offline", filename: fn, unlockCode: code, sealCode: formatSealCode(sealed.ciphertextSha256), ciphertextSha256: sealed.ciphertextSha256, bytes: sealed.ciphertext.byteLength };
+  return { ok: true, mode: "offline", filename: fn, unlockCode: code, sealCode: formatSealCode(sealed.ciphertextSha256), ciphertextSha256: sealed.ciphertextSha256, bytes: sealed.ciphertext.byteLength };
 }
 
-export async function runSealFlow({ $, st, note, pass, runMode, showFb }) {
+export async function runSealFlow({ $, st, note, pass, runMode, showFb, signal = null, isStale = null }) {
   const activeMode = runMode || st.mode;
   let authMeta = null;
   if (st.signEnabled && st.senderIdentity) {
     const authMod = await import("./safety-auth.js");
     authMeta = await authMod.signEnvelopeAuth({ note, files: st.files }, st.senderIdentity);
   }
+  if (isStale?.()) return { ok: false, aborted: true, error: "Operation cleared before completion." };
   const originalBytes = ENC.encode(note).byteLength + st.files.reduce((a, f) => a + f.bytes.byteLength, 0);
   const rawPlain = bne2.packEnvelope({ note, files: st.files, auth: authMeta });
-  if (activeMode === "offline") return await saveOfflineEnvelope($, st, rawPlain, pass, originalBytes, authMeta);
+  if (activeMode === "offline") return await saveOfflineEnvelope($, st, rawPlain, pass, originalBytes, authMeta, isStale);
   if (originalBytes > MAX_HOSTED_PLAIN) {
     rawPlain.fill(0);
-    showFb("For files over 50 MB, use direct transfer or save an offline .html file.", "Save offline");
-    return null;
+    const msg = "Exceeds the 50 MB hosted limit (nothing was uploaded). Use direct transfer or save an offline .html file.";
+    showFb(msg, "Save offline");
+    return { ok: false, error: msg, status: 413, fallbackOffered: true, mode: activeMode };
   }
   const sealed = await sealSymmetricOffloaded(rawPlain, {
     offline: false,
@@ -519,17 +598,35 @@ export async function runSealFlow({ $, st, note, pass, runMode, showFb }) {
     argon2Profile: st.kdfProfile || 1,
     dualCipher: true,
   });
+  if (isStale?.()) {
+    sealed.ciphertext.fill(0);
+    sealed.keyBytes?.fill(0);
+    rawPlain.fill(0);
+    return { ok: false, aborted: true, error: "Operation cleared before completion." };
+  }
   if (sealed.ciphertext.byteLength > MAX_HOSTED_WIRE) {
     sealed.ciphertext.fill(0);
     sealed.keyBytes?.fill(0);
     rawPlain.fill(0);
-    showFb("Encrypted file exceeds the 50 MB online limit.", "Save offline");
-    return null;
+    const msg = "Encrypted payload exceeds the 60 MiB hosted limit (nothing was uploaded). Save an offline .html file instead.";
+    showFb(msg, "Save offline");
+    return { ok: false, error: msg, status: 413, fallbackOffered: true, mode: activeMode };
   }
 
   let res;
+  let timedOut = false;
   const ac = typeof AbortController === "function" ? new AbortController() : null;
-  const timer = ac ? setTimeout(() => ac.abort(), UPLOAD_TIMEOUT_MS) : null;
+  const onExtAbort = () => { try { ac?.abort(); } catch {} };
+  if (signal && ac) {
+    if (signal.aborted) {
+      sealed.ciphertext.fill(0);
+      sealed.keyBytes?.fill(0);
+      rawPlain.fill(0);
+      return { ok: false, aborted: true, error: "Operation cleared before upload." };
+    }
+    signal.addEventListener("abort", onExtAbort, { once: true });
+  }
+  const timer = ac ? setTimeout(() => { timedOut = true; ac.abort(); }, UPLOAD_TIMEOUT_MS) : null;
   try {
     res = await fetch("/api/v1/blobs", {
       method: "POST",
@@ -541,23 +638,42 @@ export async function runSealFlow({ $, st, note, pass, runMode, showFb }) {
     sealed.ciphertext.fill(0);
     sealed.keyBytes?.fill(0);
     rawPlain.fill(0);
-    const msg = err?.name === "AbortError"
-      ? "Upload timed out. Save a self-contained offline .html file instead."
-      : "You appear offline. Save a self-contained offline .html file instead.";
+    if (isStale?.() || (signal?.aborted && !timedOut)) {
+      return { ok: false, aborted: true, error: "Operation cleared during upload." };
+    }
+    const msg = timedOut
+      ? "Upload timed out; whether the server accepted the encrypted drop is unknown. Your draft is still here. Save an offline .html file instead."
+      : "Connection failed before confirmation (upload outcome unknown). Your draft is still here. Save an offline .html file instead.";
     showFb(msg, "Save offline");
-    return null;
-  } finally { if (timer) clearTimeout(timer); }
+    return { ok: false, error: msg, status: 0, outcome: "unknown", fallbackOffered: true, mode: activeMode };
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal && ac) signal.removeEventListener("abort", onExtAbort);
+  }
+
+  if (isStale?.()) {
+    sealed.ciphertext.fill(0);
+    sealed.keyBytes?.fill(0);
+    rawPlain.fill(0);
+    return { ok: false, aborted: true, error: "Operation cleared before receipt display." };
+  }
 
   const body = await res.json().catch(() => ({}));
+  if (isStale?.()) {
+    sealed.ciphertext.fill(0);
+    sealed.keyBytes?.fill(0);
+    rawPlain.fill(0);
+    return { ok: false, aborted: true, error: "Operation cleared before receipt display." };
+  }
   if (!res.ok || !body.id) {
     sealed.ciphertext.fill(0);
     sealed.keyBytes?.fill(0);
-    if (res.status >= 500 || res.status === 429) {
-      rawPlain.fill(0);
-      showFb(`${body.error || `Server temporarily unavailable (${res.status})`}. Save an offline .html file instead.`, "Save offline");
-      return null;
-    }
     rawPlain.fill(0);
+    if (res.status >= 500 || res.status === 429) {
+      const msg = `Upload rejected by server (${body.error || `HTTP ${res.status}`}). Your draft is still here. Save an offline .html file instead.`;
+      showFb(msg, "Save offline");
+      return { ok: false, error: msg, status: res.status, outcome: "rejected", fallbackOffered: true, mode: activeMode };
+    }
     throw new Error(body.error || `Could not upload (${res.status})`);
   }
 
@@ -591,7 +707,7 @@ export async function runSealFlow({ $, st, note, pass, runMode, showFb }) {
     $("qr-toggle-btn").disabled = false;
   } catch { $("qr-toggle-btn").disabled = true; }
 
-  return { url, id: body.id, deleteToken: body.deleteToken || null, mode: activeMode, sealCode: formatSealCode(sealed.ciphertextSha256), ciphertextSha256: sealed.ciphertextSha256, bytes: sealed.ciphertext.byteLength };
+  return { ok: true, url, id: body.id, deleteToken: body.deleteToken || null, mode: activeMode, sealCode: formatSealCode(sealed.ciphertextSha256), ciphertextSha256: sealed.ciphertextSha256, bytes: sealed.ciphertext.byteLength };
 }
 
 export async function exportBackupHtml($, st, pass) {
@@ -611,23 +727,266 @@ export async function exportBackupHtml($, st, pass) {
     $("offline-key-note").hidden = false;
   }
 }
-// File import lives off the initial render path.
-const cSeg=s=>String(s||"").replace(/[\x00-\x1f\x7f\\/]+/g,"").trim();
-export async function readEntry(e,p=""){
-if(!e)return[];
-if(e.isFile){const f=await new Promise(r=>e.file(r,()=>r(null)));return f?[{f,n:p?`${p}/${cSeg(f.name)||"file.bin"}`:cSeg(f.name)||"file.bin"}]:[];}
-if(e.isDirectory){const d=cSeg(e.name),nx=d?(p?`${p}/${d}`:d):p,rd=e.createReader(),o=[];for(;;){const b=await new Promise(r=>rd.readEntries(r,()=>r([])));if(!b.length)break;for(const c of b)o.push(...await readEntry(c,nx));}return o;}
-return[];
+export function fmtSize(n) {
+  return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(2)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
 }
 
-export async function consumeShared({ $, st, noteEl, renderChips, checkCap }){
-const tok=new URLSearchParams(location.search).get("shared");if(!tok||!/^[0-9a-f]{32}$/.test(tok))return;
-history.replaceState(null,"","/");
-try{
-const r=await fetch(`/_share-handoff/${tok}`,{cache:"no-store"});if(!r.ok)return;
-const b=new Uint8Array(await r.arrayBuffer()),ml=b.byteLength>=4?((b[0]<<24)|(b[1]<<16)|(b[2]<<8)|b[3])>>>0:-1;if(ml<0||4+ml>b.byteLength)return;
-const m=JSON.parse(new TextDecoder().decode(b.subarray(4,4+ml))),t=[m.title,m.text,m.url].filter(Boolean).join("\n");if(t)noteEl.value=noteEl.value?`${noteEl.value}\n${t}`:t;
-for(let o=4+ml,i=0;i<(m.files||[]).length;i++){const f=m.files[i],s=Number(f.size)||0;if(o+s<=b.byteLength){st.files.push({name:f.name||"shared-file.bin",type:f.type||"application/octet-stream",size:s,bytes:b.slice(o,o+s)});o+=s;}}
-renderChips();checkCap();$("seal-btn").focus();
-}catch{}
+export function renderFileChips($, st, { isLocked, onChange }) {
+  const w = $("file-chips");
+  if (!w) return;
+  w.textContent = "";
+  w.hidden = !st.files.length;
+  st.files.forEach((f, i) => {
+    const r = document.createElement("button");
+    r.className = "chip-rm";
+    r.type = "button";
+    r.textContent = "×";
+    r.setAttribute("aria-label", `Remove ${f.name}`);
+    r.onclick = () => {
+      if (isLocked()) return;
+      if (st.files[i].bytes instanceof Uint8Array) st.files[i].bytes.fill(0);
+      st.files.splice(i, 1);
+      renderFileChips($, st, { isLocked, onChange });
+      onChange();
+    };
+    const c = document.createElement("span");
+    c.className = "chip";
+    const nm = document.createElement("span");
+    nm.className = "chip-name";
+    nm.textContent = f.name;
+    const sz = document.createElement("span");
+    sz.className = "chip-size";
+    sz.textContent = fmtSize(typeof f.size === "number" ? f.size : f.bytes instanceof Uint8Array ? f.bytes.byteLength : 0);
+    c.append(nm, sz, r);
+    w.append(c);
+  });
+}
+
+export async function loadRoomView(kind, ctx) {
+  const { $, st, id, file, focusOpen, focusSend, isStale, setView, goHome, dropOpen, dropRecv, clearOpen, toSend, reopenHub, openReceive, openP2p, openVerify, openHub } = ctx;
+  const fail = (mountId, e) => { const el = $(mountId); if (el) el.textContent = `Load failed: ${e.message}`; };
+  if (kind === "drop" || kind === "p2p") {
+    setView("open");
+    const k = kind === "p2p" ? `p:${id}` : id;
+    if (st.openId === k) return;
+    dropOpen();
+    st.openId = k;
+    let cleared = false;
+    try {
+      const c = kind === "p2p"
+        ? await (await import("./p2p.js")).mountP2pReceiver($("open-mount"), id, () => { dropOpen(); toSend(); }, { onOpenAnother: reopenHub })
+        : await (await import("./open.js")).mountOpenView($("open-mount"), id, toSend, { onClear: () => { cleared = true; clearOpen(); }, onOpenAnother: reopenHub });
+      if (!isStale() && !cleared && st.openId === k) st.openCleanup = c;
+      else if (cleared) clearOpen();
+      else c?.();
+    } catch (e) {
+      if (st.openId === k) st.openId = null;
+      fail("open-mount", e);
+    }
+    return;
+  }
+  if (kind === "open") {
+    setView("open");
+    if ((st.openCleanup || st.openId) && !file) return;
+    goHome();
+    dropOpen();
+    try {
+      await (await import("./open.js")).mountOpenHub($("open-mount"), {
+        openReceive, openP2p, initialFile: file, onNewDrop: toSend, onOpenAnother: reopenHub,
+        setCleanup: (c, oid = "local") => { st.openCleanup = c; st.openId = c ? oid : null; },
+        onClear: clearOpen,
+      });
+    } catch (e) { fail("open-mount", e); }
+    return;
+  }
+  if (kind === "receive") {
+    setView("receive");
+    if (!id) goHome();
+    const k = id ? `to:${id}` : "hub";
+    if (st.recvKey === k && st.recvCtrl) {
+      if (k === "hub" && (focusOpen || focusSend)) st.recvCtrl.setSub?.(focusOpen ? "unlock" : "send");
+      return;
+    }
+    dropRecv();
+    st.recvKey = k;
+    try {
+      const m = await import("./pq-drop.js");
+      const c = await (id ? m.mountSendTo($("receive-mount"), id) : m.mountReceiveHub($("receive-mount"), { focusOpen, focusSend }));
+      if (!isStale() && st.recvKey === k) st.recvCtrl = c;
+      else c?.dispose?.();
+    } catch (e) {
+      if (st.recvKey === k) st.recvKey = null;
+      fail("receive-mount", e);
+    }
+    return;
+  }
+  if (kind === "verify" || kind === "method") {
+    setView(kind);
+    goHome();
+    const fl = kind === "verify" ? "verifyLoaded" : "methodLoaded";
+    if (!st[fl]) {
+      st[fl] = true;
+      try {
+        if (kind === "verify") await (await import("./agents.js")).mountAgentsConsole($("verify-mount"));
+        else await (await import("./guide.js")).mountMethodRoom($("method-mount"), { st, onOpenVerify: openVerify, onOpenLocal: openHub });
+      } catch (e) { st[fl] = false; fail(`${kind}-mount`, e); }
+    }
+  }
+}
+
+export async function prepareSenderKey(st, $, { rotate = false, isStale }) {
+  const m = await import("./safety-auth.js");
+  if (isStale()) return;
+  if (!st.senderIdentity || rotate || !st.senderIdentity.pq) {
+    st.senderIdentity = await m.generateSenderIdentity("", { pq: true });
+  }
+  if (!isStale()) {
+    const sw = $("sign-words");
+    if (sw) sw.textContent = `Signature words: ${st.senderIdentity.safetyWords}`;
+    const si = $("sign-info");
+    if (si) si.hidden = !st.signEnabled;
+  }
+}
+
+export async function generatePassInput($, onDone) {
+  const m = await import("./safety-auth.js");
+  const pi = $("pass-input"), pr = $("pass-reveal");
+  pi.value = m.generateDicewarePassphrase(6).passphrase;
+  pi.type = "text";
+  if (pr) pr.textContent = "Hide";
+  onDone();
+}
+
+export async function readFileBatch(list, names, baseTot, maxHosted) {
+  const arr = Array.from(list || []);
+  const batch = [];
+  let tot = baseTot;
+  try {
+    for (let i = 0; i < arr.length; i++) {
+      const f = arr[i];
+      const tp = f.type || "application/octet-stream";
+      const ext = tp.startsWith("image/") ? `.${tp.split("/")[1].replace(/[^a-z0-9]/gi, "") || "png"}` : ".bin";
+      const nm = (names && names[i]) || f.name || `pasted-${Date.now()}${ext}`;
+      const sz = typeof f.size === "number" ? f.size : (f.bytes instanceof Uint8Array ? f.bytes.byteLength : 0);
+      const isB = typeof Blob !== "undefined" && f instanceof Blob;
+      if (isB && (sz > maxHosted || tot + sz + 65536 > maxHosted)) {
+        batch.push({ name: nm, type: tp, size: sz, file: f, bytes: null });
+      } else {
+        const b = f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(await f.arrayBuffer());
+        batch.push({ name: nm, type: tp, size: b.byteLength, file: isB ? f : null, bytes: b });
+      }
+      tot += sz;
+    }
+    return batch;
+  } catch (e) {
+    for (const x of batch) {
+      if (x.bytes instanceof Uint8Array) x.bytes.fill(0);
+    }
+    throw e;
+  }
+}
+
+export async function readDroppedItems(dt) {
+  const ens = [...(dt?.items || [])].map((x) => x.webkitGetAsEntry?.()).filter(Boolean);
+  if (ens.some((x) => x.isDirectory)) {
+    const r = [];
+    for (const x of ens) r.push(...(await readEntry(x)));
+    return { files: r.map((x) => x.f), names: r.map((x) => x.n) };
+  }
+  return { files: dt?.files?.length ? Array.from(dt.files) : [], names: null };
+}
+
+export async function executeSeal({ $, st, note, pass, runMode, p2p, showFb, onNewDrop, signal, isStale }) {
+  if (st.signEnabled && !st.senderIdentity) throw new Error("Prepare a signing key first.");
+  if (p2p) {
+    if (st.signEnabled) throw new Error("Direct transfer cannot include this signature. Choose a signed offline file instead.");
+    return await (await import("./p2p.js")).startP2pSender({ $, st, note, pass, onNewDrop, isStale });
+  }
+  for (const f of st.files) {
+    if (!(f.bytes instanceof Uint8Array) && f.file) f.bytes = new Uint8Array(await f.file.arrayBuffer());
+  }
+  if (isStale?.()) return { ok: false, aborted: true, error: "Operation cleared before completion." };
+  return await runSealFlow({ $, st, note, pass, runMode, showFb, signal, isStale });
+}
+
+// File import lives off the initial render path.
+const cSeg = (s) => String(s || "").replace(/[\x00-\x1f\x7f\\/]+/g, "").trim();
+export async function readEntry(e, p = "") {
+  if (!e) return [];
+  if (e.isFile) {
+    const f = await new Promise((resolve, reject) =>
+      e.file(resolve, (err) => reject(err instanceof Error ? err : new Error(`Could not read file "${e.name || "entry"}".`)))
+    );
+    if (!f) throw new Error(`Could not read file "${e.name || "entry"}".`);
+    return [{ f, n: p ? `${p}/${cSeg(f.name) || "file.bin"}` : cSeg(f.name) || "file.bin" }];
+  }
+  if (e.isDirectory) {
+    const d = cSeg(e.name);
+    const nx = d ? (p ? `${p}/${d}` : d) : p;
+    const rd = e.createReader();
+    const o = [];
+    for (;;) {
+      const b = await new Promise((resolve, reject) =>
+        rd.readEntries(resolve, (err) => reject(err instanceof Error ? err : new Error(`Could not read folder "${e.name || "folder"}".`)))
+      );
+      if (!b.length) break;
+      for (const c of b) o.push(...(await readEntry(c, nx)));
+    }
+    return o;
+  }
+  return [];
+}
+
+export async function consumeShared({ $, st, noteEl, renderChips, checkCap, err }) {
+  const showShareErr = (msg) => {
+    if (typeof err === "function") { err(msg); return; }
+    const box = $("send-error");
+    if (box) { box.textContent = msg; box.hidden = false; }
+  };
+  const tok = new URLSearchParams(location.search).get("shared");
+  if (!tok || !/^[0-9a-f]{32}$/.test(tok)) return { ok: false, reason: "invalid" };
+  history.replaceState(null, "", "/");
+  try {
+    const r = await fetch(`/_share-handoff/${tok}`, { cache: "no-store" });
+    if (r.status === 410) {
+      showShareErr("That shared item expired before opening. Please share it again.");
+      return { ok: false, reason: "expired" };
+    }
+    if (!r.ok) {
+      showShareErr("Could not open that shared item. It may have expired before opening. Please share it again.");
+      return { ok: false, reason: "missing" };
+    }
+    const b = new Uint8Array(await r.arrayBuffer());
+    const ml = b.byteLength >= 4 ? (((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0) : -1;
+    if (ml < 0 || 4 + ml > b.byteLength) {
+      showShareErr("The shared item was incomplete. Please share it again.");
+      return { ok: false, reason: "corrupt" };
+    }
+    const m = JSON.parse(new TextDecoder().decode(b.subarray(4, 4 + ml)));
+    const parts = [];
+    if (typeof m.title === "string" && m.title.length > 0) parts.push(m.title);
+    if (typeof m.text === "string" && m.text.length > 0) parts.push(m.text);
+    if (typeof m.url === "string" && m.url.length > 0) parts.push(m.url);
+    const t = parts.join("\n");
+    const batch = [];
+    for (let o = 4 + ml, i = 0; i < (m.files || []).length; i++) {
+      const f = m.files[i], s = Number(f.size) || 0;
+      if (o + s > b.byteLength) {
+        batch.forEach((x) => x.bytes?.fill(0));
+        showShareErr("A shared attachment was incomplete. Please share it again.");
+        return { ok: false, reason: "corrupt" };
+      }
+      batch.push({ name: f.name || "shared-file.bin", type: f.type || "application/octet-stream", size: s, bytes: b.slice(o, o + s) });
+      o += s;
+    }
+    if (t.length > 0) noteEl.value = noteEl.value ? `${noteEl.value}\n${t}` : t;
+    if (batch.length) st.files.push(...batch);
+    renderChips();
+    checkCap();
+    $("seal-btn")?.focus?.();
+    return { ok: true, filesCount: batch.length };
+  } catch {
+    showShareErr("The shared item could not be opened. Please share it again.");
+    return { ok: false, reason: "error" };
+  }
 }

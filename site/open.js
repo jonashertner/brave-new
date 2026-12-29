@@ -96,6 +96,7 @@ function parseAnyOfflineKey(str) {
 }
 
 export async function mountOpenView(mount, blobId, onNewDrop, options = {}) {
+  const onOpenAnother = typeof options.onOpenAnother === "function" ? options.onOpenAnother : null;
   let frag;
   try { frag = parseShareFragment(location.hash); } catch { frag = { mode: "none" }; }
   try {
@@ -127,7 +128,7 @@ export async function mountOpenView(mount, blobId, onNewDrop, options = {}) {
       if (disposed) return;
       if (res.status === 404) {
         dispose();
-        showGone(mount, "It was already opened, withdrawn or expired.", onNewDrop);
+        showGone(mount, "It was already opened, withdrawn or expired.", onNewDrop, onOpenAnother);
         return;
       }
       if (!res.ok) throw new Error("Metadata unavailable");
@@ -140,13 +141,14 @@ export async function mountOpenView(mount, blobId, onNewDrop, options = {}) {
         el("p", { class: "body-muted", text: "No opening was requested. Check your connection or wait a moment, then try again." }),
         el("div", { class: "row" },
           el("button", { type: "button", class: "btn-primary", text: "Try again", onclick: load }),
-          el("button", { type: "button", class: "btn-outline", text: "Send a private note", onclick: onNewDrop })
+          onOpenAnother ? el("button", { type: "button", class: "btn-outline", text: "Open another link", onclick: () => { dispose(); onOpenAnother(); } }) : null,
+          el("button", { type: "button", class: "btn-outline", text: "Send a private note", onclick: () => { dispose(); onNewDrop(); } })
         )
       );
       return;
     }
     if (disposed) return;
-    disposeView = await renderOpenView(mount, blobId, onNewDrop, frag, meta, { ...options, onFullDispose: dispose });
+    disposeView = await renderOpenView(mount, blobId, onNewDrop, frag, meta, { ...options, onOpenAnother, onFullDispose: dispose });
     if (disposed) disposeView();
   }
   await load();
@@ -168,10 +170,11 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
     ? (m, env, o) => options.renderDecrypted(m, env, o, showDecrypted)
     : showDecrypted;
 
+  const onOpenAnother = typeof options.onOpenAnother === "function" ? options.onOpenAnother : null;
   let closed = false;
   let claimedBytes = null;
   let claimedBurned = false;
-  let claimUncertain = false;
+  let claimUncertain = false; // false | "503" | "interrupted"
   let actualSha = expectedSha;
   let pqHandle = null;
   let activeCleanup = null;
@@ -233,9 +236,15 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
     { class: "seal-pills", role: "status", hidden: true },
     el("span", { class: "pill-verd" },
       el("span", { class: "dot-verd", "aria-hidden": "true" }),
-      el("span", { text: "The only download is in this tab. Keep it open until you unlock it." })
+      el("span", { text: "This download has been used. Keep this tab open to finish." })
     )
   );
+  const claimWarn = el("p", {
+    class: "caption",
+    text: meta.burnAfterRead
+      ? "Untouched one-read link: clicking Use my one download spends the only download on the server."
+      : `Untouched timed link: opening uses 1 download${Number.isInteger(meta.remainingDownloads) ? ` (${meta.remainingDownloads} left)` : ""}.`,
+  });
   const statusLine = el("p", { class: "caption", role: "status", hidden: true });
   const errLine = el("p", { class: "alert-err", role: "alert", hidden: true });
 
@@ -247,40 +256,73 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
     "data-brave-action": "break-seal",
   });
 
+  function syncStateCopy() {
+    if (claimedBytes) {
+      claimWarn.textContent = "Local retry: this download has been used and is held in this tab. Keep this tab open to finish.";
+    } else if (claimUncertain) {
+      claimWarn.textContent = "Uncertain outcome: check availability on the server before requesting another download.";
+    } else {
+      claimWarn.textContent = meta.burnAfterRead
+        ? "Untouched one-read link: clicking Use my one download spends the only download on the server."
+        : `Untouched timed link: opening uses 1 download${Number.isInteger(meta.remainingDownloads) ? ` (${meta.remainingDownloads} left)` : ""}.`;
+    }
+  }
+
   async function doClaim() {
     if (closed || claimBtn.disabled) return;
     errLine.hidden = true;
     statusLine.hidden = true;
 
-    // C1: If a prior claim request was interrupted with uncertain server state, check non-destructive
-    // GET /meta first instead of issuing an automatic or blind second POST /claim!
+    // C1 & Finding 07: If a prior claim request was interrupted or returned an ambiguous 503,
+    // check non-destructive GET /meta first so we NEVER silently spend a second download!
     if (claimUncertain && !claimedBytes) {
+      const uncertainKind = claimUncertain;
       claimBtn.disabled = true;
       claimBtn.textContent = "Checking availability...";
+      let proceedAfterSafeCheck = false;
       try {
         const metaRes = await fetch(`/api/v1/blobs/${encodeURIComponent(blobId)}/meta`, { cache: "no-store" });
         if (closed) return;
         if (metaRes.status === 404) {
           options.onFullDispose ? options.onFullDispose() : cleanupPending();
-          showGone(mount, "The interrupted download likely spent the only claim, or this drop expired or was withdrawn.", onNewDrop);
+          showGone(mount, "The previous attempt likely spent the only download, or this drop expired or was withdrawn.", onNewDrop, onOpenAnother);
           return;
         }
         if (!metaRes.ok) {
           throw new Error("Could not check whether the drop is still available. Wait a moment and try checking again.");
         }
+        const freshMeta = await metaRes.json().catch(() => null);
+        if (closed) return;
+        const prevRem = meta.remainingDownloads;
+        const nextRem = freshMeta?.remainingDownloads;
+        if (freshMeta) meta = { ...meta, ...freshMeta };
         claimUncertain = false;
-        statusLine.textContent = "This drop is still available on the server. Click again to download it.";
-        statusLine.hidden = false;
+        syncStateCopy();
+        if (Number.isInteger(prevRem) && Number.isInteger(nextRem) && nextRem < prevRem) {
+          statusLine.textContent = `The previous attempt already used one download (${nextRem} left). Click again only if you want to spend another download.`;
+          statusLine.hidden = false;
+          return;
+        }
+        if (uncertainKind === "503") {
+          proceedAfterSafeCheck = true;
+        } else {
+          statusLine.textContent = "This drop is still available on the server. Click again to download it.";
+          statusLine.hidden = false;
+          return;
+        }
       } catch (e) {
         errLine.textContent = e?.message || "Could not check availability right now. No second claim was sent.";
         errLine.hidden = false;
+        return;
       } finally {
-        if (!closed) {
+        if (!closed && !proceedAfterSafeCheck) {
           claimBtn.disabled = false;
           claimBtn.textContent = claimUncertain ? "Check if still available" : initialLabel;
+          syncStateCopy();
         }
       }
-      return;
+      if (!proceedAfterSafeCheck) return;
+      claimBtn.disabled = false;
     }
 
     if (!pendingEnvelope) {
@@ -292,7 +334,7 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
         }
         if (frag.mode === "pq") {
           if (!pqHandle) throw new Error("Wait for the key controls to load.");
-          pqHandle.checkReady();
+          await pqHandle.checkReady();
         }
       } catch (err) {
         errLine.textContent = separateCode ? "Enter the complete unlock code or link key before opening." : err.message;
@@ -321,23 +363,33 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
             cache: "no-store",
           });
         } catch {
-          claimUncertain = true;
+          claimUncertain = "interrupted";
+          syncStateCopy();
           throw new Error("Connection interrupted. Claim status is uncertain because the server may already have processed this request.");
         }
         if (closed) return;
         if (res.status === 404) {
           options.onFullDispose ? options.onFullDispose() : cleanupPending();
-          showGone(mount, "It was already opened, withdrawn or expired.", onNewDrop);
+          showGone(mount, "It was already opened, withdrawn or expired.", onNewDrop, onOpenAnother);
           return;
         }
-        if (res.status === 429) throw new Error("Too many requests. Wait a moment and try again.");
-        if (!res.ok) throw new Error("The server could not confirm this request. Check your connection and try again.");
+        if (res.status === 429) throw new Error("Too many requests. No download was spent. Wait a moment and try again.");
+        if (!res.ok) {
+          const outcome = res.headers?.get?.("x-brave-claim-outcome") || "";
+          if (outcome === "not-claimed") {
+            throw new Error("Temporary storage error before claiming (no download was spent). Wait a moment and try again.");
+          }
+          claimUncertain = "503";
+          syncStateCopy();
+          throw new Error("The server returned an error and could not confirm whether this download was used. Check availability before retrying.");
+        }
         claimedBurned = res.headers.get("x-brave-burned") === "true";
         let buf;
         try {
           buf = await res.arrayBuffer();
         } catch {
-          claimUncertain = true;
+          claimUncertain = "interrupted";
+          syncStateCopy();
           throw new Error(
             claimedBurned || meta.burnAfterRead
               ? "Transfer interrupted after the server accepted your download. On a one-read link, claim status is uncertain and the single download may already be used."
@@ -346,6 +398,7 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
         }
         if (closed) { new Uint8Array(buf).fill(0); return; }
         claimedBytes = new Uint8Array(buf);
+        syncStateCopy();
         actualSha = await sha256Hex(claimedBytes);
         if (closed) return;
         if (expectedSha && actualSha !== expectedSha) {
@@ -519,8 +572,10 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
     pqWrap,
     statusLine,
     errLine,
+    claimWarn,
     el("div", { class: "row" },
       claimBtn,
+      onOpenAnother ? el("button", { type: "button", class: "btn-outline btn-sm", text: "Open another link", onclick: () => { if (options.onFullDispose) options.onFullDispose(); else cleanupPending(); onOpenAnother(); } }) : null,
       discardBtn
     ),
     verifyDetails
@@ -573,7 +628,7 @@ function showDecrypted(mount, envelope, { burned, expiresAt, sha256, wireBytes =
   const statusPill = offlineLabel
     ? el("span", { class: "pill-verd" }, el("span", { class: "dot-verd", "aria-hidden": "true" }), el("span", { text: offlineLabel }))
     : burned
-    ? el("span", { class: "pill-burn" }, el("span", { class: "dot-burn", "aria-hidden": "true" }), el("span", { text: "Erased from server. Exists only on your screen now." }))
+    ? el("span", { class: "pill-burn" }, el("span", { class: "dot-burn", "aria-hidden": "true" }), el("span", { text: "This download has been used. Keep this tab open to finish. Server cleanup is queued." }))
     : el("span", { class: "pill-verd" }, el("span", { class: "dot-verd", "aria-hidden": "true" }), el("span", { text: `Unlocked locally. Expires ${new Date(expiresAt).toLocaleString()}.` }));
 
   const pills = el("div", { class: "seal-pills" }, statusPill);
@@ -699,17 +754,21 @@ function showDecrypted(mount, envelope, { burned, expiresAt, sha256, wireBytes =
   return wipeMemory;
 }
 
-function showGone(mount, message, onNewDrop) {
+function showGone(mount, message, onNewDrop, onOpenAnother = null) {
   mount.className = "paper-card sealed-card";
   mount.textContent = "";
   mount.append(
     el("h1", { class: "serif-h", text: "This drop is no longer available." }),
     el("p", { class: "body-muted", text: message }),
-    el("div", { class: "row" }, el("button", { type: "button", class: "btn-primary btn-sm", text: "Send a private note", onclick: onNewDrop }))
+    el("div", { class: "row" },
+      onOpenAnother ? el("button", { type: "button", class: "btn-primary btn-sm", text: "Open another link", onclick: onOpenAnother }) : null,
+      el("button", { type: "button", class: onOpenAnother ? "btn-outline btn-sm" : "btn-primary btn-sm", text: "Send a private note", onclick: onNewDrop })
+    )
   );
 }
 
-export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, initialFile = null, onNewDrop, setCleanup, onClear }) {
+export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, initialFile = null, onNewDrop, onOpenAnother = null, setCleanup, onClear }) {
+  const reopenHub = onOpenAnother || (() => { onClear?.(); mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, onNewDrop, onOpenAnother, setCleanup, onClear }); });
   mount.className = "paper-card pad-card";
   mount.textContent = "";
 
@@ -735,8 +794,13 @@ export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, ini
       const mp = /^\/p\/([A-Za-z0-9_-]{12,64})\/?$/.exec(u.pathname);
       if (ms) {
         history.pushState(null, "", `${u.pathname}${u.hash}`);
-        const cl = await mountOpenView(mount, ms[1], onNewDrop, { onClear });
-        setCleanup?.(cl, ms[1]);
+        let cleared = false;
+        const cl = await mountOpenView(mount, ms[1], onNewDrop, {
+          onClear: () => { cleared = true; onClear?.(); },
+          onOpenAnother: reopenHub,
+        });
+        if (!cleared) setCleanup?.(cl, ms[1]);
+        else onClear?.();
         return;
       }
       if (mt) {

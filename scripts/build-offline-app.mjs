@@ -227,13 +227,31 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
       chip.append(nm, sz, rm); w.append(chip);
     });
   }
+  let lockReading = 0;
   $("lock-attach-btn")?.addEventListener("click", () => $("lock-picker").click());
   $("lock-picker")?.addEventListener("change", async (e) => {
-    for (const f of Array.from(e.target.files || [])) {
-      lockFiles.push({ name: f.name, type: f.type || "application/octet-stream", bytes: new Uint8Array(await f.arrayBuffer()) });
-    }
+    const picked = Array.from(e.target.files || []);
     e.target.value = "";
-    renderLockChips();
+    if (!picked.length) return;
+    const err = $("lock-err"), btn = $("lock-seal-btn");
+    lockReading++;
+    if (btn) btn.disabled = true;
+    const batch = [];
+    try {
+      for (const f of picked) {
+        batch.push({ name: f.name, type: f.type || "application/octet-stream", bytes: new Uint8Array(await f.arrayBuffer()) });
+      }
+      lockFiles.push(...batch);
+      if (err) { err.textContent = ""; err.hidden = true; }
+      renderLockChips();
+    } catch (ex) {
+      for (const x of batch) x.bytes.fill(0);
+      if (err) { err.textContent = ex?.message || "Could not read selected files. No files from that selection were added."; err.hidden = false; }
+      renderLockChips();
+    } finally {
+      lockReading--;
+      if (btn) btn.disabled = lockReading > 0;
+    }
   });
   $("lock-pass-gen")?.addEventListener("click", () => {
     const r = SAFETY_AUTH.generateDicewarePassphrase(6);
@@ -250,6 +268,7 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
   $("lock-seal-btn")?.addEventListener("click", async () => {
     const err = $("lock-err");
     err.hidden = true;
+    if (lockReading > 0) { err.textContent = "Still reading files. Try again shortly."; err.hidden = false; return; }
     const note = $("lock-note").value;
     if (!note.trim() && !lockFiles.length) { err.textContent = "Write a note or attach a file first."; err.hidden = false; return; }
     const pass = $("lock-pass").value;
@@ -543,14 +562,32 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
     const p = await PIVAULT2.pivault2ParsePub(pqPub, { cryptoEngine: ENGINE });
     $("pq-pub-lbl").textContent = f.name + " · " + SAFETY_AUTH.formatSafetyPhrase(p.fingerprint);
   });
+  let pqReading = 0;
   $("pq-attach-btn")?.addEventListener("click", () => $("pq-attach-in").click());
   $("pq-attach-in")?.addEventListener("change", async (e) => {
-    pqSealFiles = [];
-    for (const f of Array.from(e.target.files || [])) pqSealFiles.push({ name: f.name, type: f.type || "application/octet-stream", bytes: new Uint8Array(await f.arrayBuffer()) });
-    $("pq-attach-lbl").textContent = pqSealFiles.length ? pqSealFiles.length + " file(s)" : "No files";
+    const picked = Array.from(e.target.files || []);
+    e.target.value = "";
+    const err = $("pq-seal-err"), btn = $("pq-seal-btn");
+    pqReading++;
+    if (btn) btn.disabled = true;
+    const batch = [];
+    try {
+      for (const f of picked) batch.push({ name: f.name, type: f.type || "application/octet-stream", bytes: new Uint8Array(await f.arrayBuffer()) });
+      for (const old of pqSealFiles) old.bytes?.fill(0);
+      pqSealFiles = batch;
+      if (err) { err.textContent = ""; err.hidden = true; }
+      $("pq-attach-lbl").textContent = pqSealFiles.length ? pqSealFiles.length + " file(s)" : "No files";
+    } catch (ex) {
+      for (const x of batch) x.bytes.fill(0);
+      if (err) { err.textContent = ex?.message || "Could not read selected files. Previous selection kept."; err.hidden = false; }
+    } finally {
+      pqReading--;
+      if (btn) btn.disabled = pqReading > 0;
+    }
   });
   $("pq-seal-btn")?.addEventListener("click", async () => {
     const err = $("pq-seal-err"); err.hidden = true;
+    if (pqReading > 0) { err.textContent = "Still reading files. Try again shortly."; err.hidden = false; return; }
     if (!pqPub) { err.textContent = "Choose a recipient public key first."; err.hidden = false; return; }
     const note = $("pq-note").value;
     if (!note.trim() && !pqSealFiles.length) { err.textContent = "Write a note or attach files."; err.hidden = false; return; }

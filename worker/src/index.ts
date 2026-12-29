@@ -871,6 +871,39 @@ async function handleBlobMeta(
   return jsonNoStore(meta, 200, rlHeaders, headOnly);
 }
 
+export function redactRoutePath(pathname: string): string {
+  const clean = String(pathname || "/").split("?")[0]!.split("#")[0]!;
+  return clean
+    .replace(/^(\/api\/v1\/blobs\/)[^/]+(\/(?:meta|claim))?$/, "$1:id$2")
+    .replace(/^(\/api\/v1\/p2p\/)[^/]+(\/(?:offer|answer))?$/, "$1:id$2")
+    .replace(/^(\/api\/v1\/pubkeys\/)[^/]+(\/.*)?$/, "$1:id$2")
+    .replace(/^(\/api\/v1\/inbox\/)[^/]+(\/.*)?$/, "$1:id$2")
+    .replace(/^(\/(?:s|to|p)\/)[^/]+\/?$/, "$1:id")
+    .replace(/\/[A-Za-z0-9_-]{12,}(?=\/|$)/g, "/:redacted");
+}
+
+export function redactErrorMessage(raw: unknown): string {
+  const msg = raw instanceof Error ? raw.message : String(raw ?? "");
+  return msg
+    .replace(/https?:\/\/[^\s"'<>]+/gi, "[redacted-url]")
+    .replace(/#[^\s"'<>]+/g, "#[redacted]")
+    .replace(/\bv2\/[A-Za-z0-9_-]{8,}\b/g, "v2/:id")
+    .replace(/\bp2p_[A-Za-z0-9_-]{8,}\b/g, "p2p_:id")
+    .replace(/\b[A-Za-z0-9_-]{16,}\b/g, ":redacted");
+}
+
+function logCleanupFailure(route: string, stage: string, err: unknown): void {
+  console.error(
+    JSON.stringify({
+      event: "storage_cleanup_failed",
+      route,
+      stage,
+      retryViaAlarm: true,
+      error: redactErrorMessage(err),
+    })
+  );
+}
+
 async function handleBlobClaim(
   id: string,
   env: Env,
@@ -880,21 +913,44 @@ async function handleBlobClaim(
   const stub = getBlobStub(id, env);
   // Acquire the R2 stream before consuming a download. The subsequent DO
   // transaction still decides the winner and rechecks expiration/retraction.
-  const prepRes = await stub.fetch("https://vault-blob.internal/prepare-claim", { method: "GET" });
-  const prep = (await prepRes.json()) as { r2Key?: string; expiredR2Key?: string };
+  let prepRes: Response;
+  try {
+    prepRes = await stub.fetch("https://vault-blob.internal/prepare-claim", { method: "GET" });
+  } catch {
+    return jsonNoStore(
+      { error: "Could not prepare download before claiming", outcome: "not_claimed", safeToRetry: true },
+      503,
+      { ...rlHeaders, "X-Brave-Claim-Outcome": "not-claimed" }
+    );
+  }
+  const prep = (await prepRes.json().catch(() => ({}))) as { r2Key?: string; expiredR2Key?: string };
   if (prepRes.status === 404) {
-    if (prep.expiredR2Key) ctx.waitUntil(env.VAULT_BLOBS.delete(prep.expiredR2Key).catch(() => {}));
+    if (prep.expiredR2Key) {
+      ctx.waitUntil(
+        env.VAULT_BLOBS.delete(prep.expiredR2Key).catch((err) =>
+          logCleanupFailure("/api/v1/blobs/:id/claim", "expired_prepare_delete", err)
+        )
+      );
+    }
     return jsonNoStore({ error: "Not found" }, 404, rlHeaders);
   }
   if (!prepRes.ok || !prep.r2Key) {
-    return jsonNoStore({ error: "Could not prepare download" }, 503, rlHeaders);
+    return jsonNoStore(
+      { error: "Could not prepare download before claiming", outcome: "not_claimed", safeToRetry: true },
+      503,
+      { ...rlHeaders, "X-Brave-Claim-Outcome": "not-claimed" }
+    );
   }
 
   let obj: R2ObjectBody | null;
   try {
     obj = await env.VAULT_BLOBS.get(prep.r2Key);
   } catch {
-    return jsonNoStore({ error: "Storage temporarily unavailable" }, 503, rlHeaders);
+    return jsonNoStore(
+      { error: "Storage temporarily unavailable before claiming", outcome: "not_claimed", safeToRetry: true },
+      503,
+      { ...rlHeaders, "X-Brave-Claim-Outcome": "not-claimed" }
+    );
   }
   if (!obj) return jsonNoStore({ error: "Not found" }, 404, rlHeaders);
 
@@ -910,17 +966,48 @@ async function handleBlobClaim(
   };
   try {
     const claimRes = await stub.fetch("https://vault-blob.internal/claim", { method: "POST" });
-    claim = (await claimRes.json()) as typeof claim;
+    claim = (await claimRes.json().catch(() => ({}))) as typeof claim;
     if (!claimRes.ok || !claim.allowed || claim.r2Key !== prep.r2Key) {
       await obj.body.cancel().catch(() => {});
-      if (claim.expiredR2Key) ctx.waitUntil(env.VAULT_BLOBS.delete(claim.expiredR2Key).catch(() => {}));
-      return claimRes.status === 404
-        ? jsonNoStore({ error: "Not found" }, 404, rlHeaders)
-        : jsonNoStore({ error: "Could not confirm claim" }, 503, rlHeaders);
+      if (claim.expiredR2Key) {
+        ctx.waitUntil(
+          env.VAULT_BLOBS.delete(claim.expiredR2Key).catch((err) =>
+            logCleanupFailure("/api/v1/blobs/:id/claim", "expired_claim_delete", err)
+          )
+        );
+      }
+      if (claimRes.status === 404) {
+        return jsonNoStore({ error: "Not found" }, 404, rlHeaders);
+      }
+      // Failure during or after the DO claim call has an ambiguous commit outcome.
+      return jsonNoStore(
+        {
+          error: "Claim outcome is uncertain. Check metadata availability before retrying.",
+          outcome: "uncertain",
+          safeToRetry: false,
+        },
+        503,
+        { ...rlHeaders, "X-Brave-Claim-Outcome": "uncertain" }
+      );
     }
   } catch (err) {
     await obj.body.cancel().catch(() => {});
-    throw err;
+    console.error(
+      JSON.stringify({
+        event: "claim_commit_uncertain",
+        route: "/api/v1/blobs/:id/claim",
+        error: redactErrorMessage(err),
+      })
+    );
+    return jsonNoStore(
+      {
+        error: "Claim outcome is uncertain. Check metadata availability before retrying.",
+        outcome: "uncertain",
+        safeToRetry: false,
+      },
+      503,
+      { ...rlHeaders, "X-Brave-Claim-Outcome": "uncertain" }
+    );
   }
 
   let bodyStream: ReadableStream<Uint8Array> = obj.body;
@@ -932,8 +1019,12 @@ async function handleBlobClaim(
     ctx.waitUntil(
       obj.body
         .pipeTo(ts.writable)
-        .catch(() => {})
-        .finally(() => env.VAULT_BLOBS.delete(r2KeyToPurge).catch(() => {}))
+        .catch((err) => logCleanupFailure("/api/v1/blobs/:id/claim", "stream_pipe", err))
+        .finally(() =>
+          env.VAULT_BLOBS.delete(r2KeyToPurge).catch((err) =>
+            logCleanupFailure("/api/v1/blobs/:id/claim", "post_burn_r2_delete", err)
+          )
+        )
     );
     bodyStream = ts.readable;
   }
@@ -945,6 +1036,7 @@ async function handleBlobClaim(
     ...NO_INDEX_HEADER,
     ...rlHeaders,
     "X-Brave-Burned": claim.burnNow ? "true" : "false",
+    "X-Brave-Claim-Outcome": "claimed",
     "X-Brave-Expires-At": claim.expiresAt ?? "",
     "X-Brave-Remaining-Downloads": String(claim.remainingDownloads ?? 0),
   };
@@ -1771,9 +1863,9 @@ export default {
       console.error(
         JSON.stringify({
           event: "unhandled_error",
-          path: pathname,
+          route: redactRoutePath(pathname),
           method,
-          error: err instanceof Error ? err.message : String(err),
+          error: redactErrorMessage(err),
         })
       );
       return jsonNoStore({ error: "Internal server error" }, 500);

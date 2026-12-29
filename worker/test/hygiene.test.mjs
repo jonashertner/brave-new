@@ -229,12 +229,12 @@ test("v1.0.0 Swiss Optical Instrument UX invariants: single drifting-seeds ident
   const vcss = fs.readFileSync(path.join(SITE, "views.css"), "utf8");
 
   assert.match(html, /data-room="send"/);
-  assert.match(html, /Private by math\.<br>Gone when read\./);
+  assert.match(html, /Private by math\.<br>Send a private note or file\./);
   assert.match(html, /Seal any file or note inside your browser\./);
   assert.match(html, /Drop files up to 50 MB, or choose files/);
   assert.match(html, /Seal &amp; copy link/);
   assert.match(html, /Save offline \.html/);
-  assert.match(html, /Maximum privacy · Zero accounts/);
+  assert.match(html, /Encrypted in browser · Hosted \(1 open\)/);
   assert.match(html, /Verify math →/);
   assert.match(html, /Prove it came from me/);
   assert.match(html, /Send directly device-to-device/);
@@ -545,12 +545,12 @@ test("Service Worker site/sw.js NEVER caches /api/*, /s/*, /to/*, /p/*, /mcp; in
   assert.equal(await (await onlineResp).text(), "fresh-v1.0.0-html", "sw.js MUST serve fresh network response when online (Network-First)");
 
   const deletedCaches = [];
-  sandbox.caches.keys = async () => ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6"];
+  sandbox.caches.keys = async () => ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1"];
   sandbox.caches.delete = async (k) => { deletedCaches.push(k); return true; };
   let actP = null;
   listeners.activate({ waitUntil(p) { actP = p; } });
   await actP;
-  assert.deepEqual(deletedCaches, ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5"], "sw.js activate MUST purge legacy caches");
+  assert.deepEqual(deletedCaches, ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6"], "sw.js activate MUST purge legacy caches");
 });
 
 test("Deterministic SHA-256 integrity manifest matches every shipped asset on disk (45/45)", () => {

@@ -3,7 +3,7 @@
 //   - NEVER intercepts or caches /api/*, /s/*, /to/*, /p/*, /mcp, or arbitrary non-GET requests.
 //   - Intercepts POST /_share-target and GET /_share-handoff/<token> 100% locally in RAM (ZERO network!).
 
-const CACHE = "brave-new-v1.0.0-r6";
+const CACHE = "brave-new-v1.0.1-r1";
 const PRECACHE = [
   "/",
   "/index.html",
@@ -63,6 +63,8 @@ const MEDIA = new Set([
 ]);
 
 const SHARE_STASH = new Map();
+const EXPIRED_SHARE_TOKENS = new Set();
+const MAX_EXPIRED_TOKENS = 64;
 const SHARE_TTL_MS = 120000;
 const ENC = new TextEncoder();
 
@@ -73,12 +75,21 @@ function wipeShareEntry(entry) {
   }
 }
 
+function recordExpiredToken(token) {
+  if (EXPIRED_SHARE_TOKENS.size >= MAX_EXPIRED_TOKENS) {
+    const first = EXPIRED_SHARE_TOKENS.values().next().value;
+    if (first !== undefined) EXPIRED_SHARE_TOKENS.delete(first);
+  }
+  EXPIRED_SHARE_TOKENS.add(token);
+}
+
 function pruneShareStash() {
   const now = Date.now();
   for (const [k, v] of SHARE_STASH.entries()) {
     if (now >= v.expiresAt) {
       wipeShareEntry(v);
       SHARE_STASH.delete(k);
+      recordExpiredToken(k);
     }
   }
 }
@@ -157,9 +168,9 @@ self.addEventListener("fetch", (event) => {
       (async () => {
         pruneShareStash();
         const fd = await req.formData();
-        const title = typeof fd.get("title") === "string" ? fd.get("title").trim() : "";
-        const text = typeof fd.get("text") === "string" ? fd.get("text").trim() : "";
-        const sharedUrl = typeof fd.get("url") === "string" ? fd.get("url").trim() : "";
+        const title = typeof fd.get("title") === "string" ? fd.get("title") : "";
+        const text = typeof fd.get("text") === "string" ? fd.get("text") : "";
+        const sharedUrl = typeof fd.get("url") === "string" ? fd.get("url") : "";
         const files = [];
         for (const item of fd.getAll("files")) {
           if (item && typeof item.arrayBuffer === "function") {
@@ -190,8 +201,13 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       (async () => {
         pruneShareStash();
-        const entry = /^[0-9a-f]{32}$/.test(token) ? SHARE_STASH.get(token) : null;
+        const validTok = /^[0-9a-f]{32}$/.test(token);
+        const entry = validTok ? SHARE_STASH.get(token) : null;
         if (!entry) {
+          if (validTok && EXPIRED_SHARE_TOKENS.has(token)) {
+            EXPIRED_SHARE_TOKENS.delete(token);
+            return new Response("Expired", { status: 410, headers: { "Cache-Control": "no-store" } });
+          }
           return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
         }
         SHARE_STASH.delete(token);
@@ -213,7 +229,18 @@ self.addEventListener("fetch", (event) => {
   if (isNeverCache(url.pathname)) return;
   if (!ALLOW.has(url.pathname)) return;
 
-  // Media & WASM: cache-first
+  const bypassCache =
+    req.cache === "no-store" ||
+    req.cache === "reload" ||
+    url.searchParams.has("_verify") ||
+    (typeof req.headers?.get === "function" && req.headers.get("x-brave-fresh") === "1");
+
+  if (bypassCache) {
+    event.respondWith(fetch(req, { cache: "no-store" }));
+    return;
+  }
+
+  // Media & WASM: cache-first (normal loads only; no-store/reload bypass above)
   if (MEDIA.has(url.pathname)) {
     event.respondWith(
       caches.open(CACHE).then(async (cache) => {
@@ -227,7 +254,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Static app shell: Network-First so users always get fresh v1.0.0 online, with instant verified cache fallback offline
+  // Static app shell: Network-First so users always get fresh code online, with instant verified cache fallback offline
   event.respondWith(
     caches.open(CACHE).then(async (cache) => {
       try {

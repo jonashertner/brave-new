@@ -59,8 +59,9 @@ export function parseDnsTxtRecord(rawTxt) {
 
 /**
  * Queries both Cloudflare and Google DNS-over-HTTPS JSON APIs for _release.<host> TXT.
+ * When expectedRoot is supplied, compares DNS answers against it BEFORE reporting agreement.
  */
-export async function queryDnsTxtDoh(dnsHost = '_release.brave.new', fetchImpl = globalThis.fetch) {
+export async function queryDnsTxtDoh(dnsHost = '_release.brave.new', fetchImpl = globalThis.fetch, expectedRoot = null) {
   const endpoints = [
     {
       provider: 'cloudflare-doh',
@@ -99,7 +100,7 @@ export async function queryDnsTxtDoh(dnsHost = '_release.brave.new', fetchImpl =
 
   const found = results.filter((r) => r.records.length > 0);
   if (found.length === 0) {
-    return { ok: false, dnsHost, reason: `No v=bne1 TXT record published at ${dnsHost}`, resolvers: results };
+    return { ok: false, state: 'unpublished', dnsHost, reason: `No v=bne1 TXT record published at ${dnsHost}`, resolvers: results };
   }
 
   // Ensure every resolver returning a record agrees on sha256
@@ -107,17 +108,40 @@ export async function queryDnsTxtDoh(dnsHost = '_release.brave.new', fetchImpl =
   if (roots.size !== 1) {
     return {
       ok: false,
+      state: 'mismatch',
       dnsHost,
       reason: `Split-view DNS mismatch across DoH resolvers: ${Array.from(roots).join(', ')}`,
       resolvers: results,
     };
   }
 
+  const dnsSha = found[0].records[0].sha256;
+  const adAll = results.every((r) => r.dnssecValidatedAD);
+  const allCleanSingle = results.every((r) => r.status === 0 && r.records.length === 1);
+  if (expectedRoot && HEX64_RE.test(String(expectedRoot).toLowerCase())) {
+    const ref = String(expectedRoot).toLowerCase();
+    if (dnsSha !== ref) {
+      return {
+        ok: false,
+        state: 'mismatch',
+        dnsHost,
+        record: found[0].records[0],
+        dnssecValidatedAny: found.some((r) => r.dnssecValidatedAD),
+        dnssecValidatedAll: adAll,
+        reason: `OUT-OF-BAND RELEASE ROOT MISMATCH: DNS ${dnsHost} (${dnsSha.slice(0, 16)}) != expected (${ref.slice(0, 16)})${adAll ? '' : '; DNS authentication is also unconfirmed.'}`,
+        resolvers: results,
+      };
+    }
+  }
+
   if (!results.every(r => r.status === 0 && r.dnssecValidatedAD && r.records.length === 1)) {
-    const allCleanSingle = results.every(r => r.status === 0 && r.records.length === 1);
     return {
       ok: false,
+      state: 'unconfirmed',
       dnsHost,
+      record: found[0].records[0],
+      dnssecValidatedAny: found.some((r) => r.dnssecValidatedAD),
+      dnssecValidatedAll: adAll,
       reason: allCleanSingle
         ? 'The release hashes match. DNS authentication is unconfirmed.'
         : 'DNSSEC unconfirmed. Both resolvers must authenticate one matching release record.',
@@ -126,10 +150,11 @@ export async function queryDnsTxtDoh(dnsHost = '_release.brave.new', fetchImpl =
   }
   return {
     ok: true,
+    state: 'verified',
     dnsHost,
     record: found[0].records[0],
     dnssecValidatedAny: found.some((r) => r.dnssecValidatedAD),
-    dnssecValidatedAll: found.every((r) => r.dnssecValidatedAD),
+    dnssecValidatedAll: adAll,
     resolvers: results,
   };
 }
@@ -208,7 +233,7 @@ export async function fetchGithubReleaseManifest(
     throw new Error(`GitHub release '${releaseJson.tag_name || 'latest'}' does not contain RELEASE-MANIFEST.json`);
   }
   const mRes = await fetchImpl(manifestAsset.browser_download_url, {
-    headers: { 'User-Agent': 'brave-new-oob-verifier/7.0.0' },
+    headers: { 'User-Agent': 'brave-new-oob-verifier/1.0.1' },
   });
   if (!mRes.ok) {
     throw new Error(`Failed downloading RELEASE-MANIFEST.json from GitHub: HTTP ${mRes.status}`);
@@ -325,7 +350,8 @@ async function main() {
   if (opts.dns) {
     const hostFromUrl = opts.url ? `_release.${new URL(opts.url).hostname}` : '_release.brave.new';
     const dnsHost = opts.dnsHost || hostFromUrl;
-    const dnsRes = await queryDnsTxtDoh(dnsHost);
+    const expectedRoot = anchors.length ? anchors[0].sha256 : null;
+    const dnsRes = await queryDnsTxtDoh(dnsHost, globalThis.fetch, expectedRoot);
     report.anchors.dns = dnsRes;
     if (!dnsRes.ok) {
       report.ok = false;
@@ -363,7 +389,7 @@ async function main() {
     }
   }
 
-  process.exit(report.ok ? 0 : 1);
+  process.exit(report.ok ? 0 : 4);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

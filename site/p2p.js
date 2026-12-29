@@ -607,7 +607,7 @@ async function sha256Hex(bytes) {
 export const P2P_ICE_TIMEOUT_MS = 15000;
 export const FIREWALL_FALLBACK_MSG = "Direct connection was blocked by a strict network firewall. Save an offline file or run the local CLI instead.";
 
-export async function startP2pSender({ $, st, note, pass, authMeta = null, onNewDrop }) {
+export async function startP2pSender({ $, st, note, pass, authMeta = null, onNewDrop, isStale = null }) {
   if (typeof RTCPeerConnection !== "function") {
     throw new Error("Device-to-device transfer requires WebRTC, which is disabled in this browser. Use a standard link (up to 50 MB) or Offline .html instead.");
   }
@@ -705,6 +705,10 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
       "offer"
     );
 
+    if (isStale?.()) {
+      await teardown(true);
+      return { ok: false, aborted: true, error: "Operation cleared before room ready." };
+    }
     const res = await fetch("/api/v1/p2p", {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
@@ -716,6 +720,10 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
     }
     roomId = body.id;
     senderToken = body.token;
+    if (isStale?.()) {
+      await teardown(true);
+      return { ok: false, aborted: true, error: "Operation cleared during room creation." };
+    }
     const expiresAtMs = Date.parse(body.expiresAt) || (Date.now() + 600_000);
     const shareUrl = `${location.origin}/p/${roomId}#p2p.${base64UrlEncode(keyBytes)}`;
     const roomSha = await sha256Hex(ENC.encode(roomId));
@@ -741,7 +749,11 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
     const sealBadge = el("span", { class: "pill-code mono", text: sealCode });
 
     const urlField = el("input", { type: "text", class: "mono-field", readonly: true, value: shareUrl, "data-brave-output": "url" });
-    const doCopyP2p = async () => { copiedBadge.hidden = !(await copyText(shareUrl)); };
+    let activeShareUrl = shareUrl;
+    const doCopyP2p = async () => {
+      if (!activeShareUrl || cancelled) return;
+      copiedBadge.hidden = !(await copyText(activeShareUrl));
+    };
     const copyBtn = el("button", {
       type: "button",
       class: "copy-inline-btn is-primary",
@@ -754,7 +766,11 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
           class: "copy-icon-btn",
           "aria-label": "Share",
           title: "Share",
-          onclick: (e) => { e.stopPropagation(); navigator.share({ title: "Private direct link · brave.new", url: shareUrl }).catch(() => {}); },
+          onclick: (e) => {
+            e.stopPropagation();
+            if (!activeShareUrl || cancelled) return;
+            navigator.share({ title: "Private direct link · brave.new", url: activeShareUrl }).catch(() => {});
+          },
         })
       : null;
     if (shareBtn) {
@@ -763,7 +779,12 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
     const copyBar = el("div", {
       class: "copy-bar",
       title: "Click anywhere to copy",
-      onclick: (e) => { if (e.target.closest(".copy-icon-btn")) return; urlField.select(); doCopyP2p(); },
+      onclick: (e) => {
+        if (e.target.closest(".copy-icon-btn")) return;
+        if (!activeShareUrl || cancelled || copyBar.hidden || copyBtn.hidden) return;
+        urlField.select();
+        doCopyP2p();
+      },
     }, urlField, copyBtn, shareBtn);
 
     const qrBox = el("button", { type: "button", class: "qr-box", "aria-label": "Enlarge QR" });
@@ -781,12 +802,30 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
       "aria-expanded": "false",
       hidden: true,
       onclick: () => {
+        if (!activeShareUrl || cancelled || qrToggle.disabled) return;
         const open = qrPanel.hidden;
         qrPanel.hidden = !open;
         qrToggle.classList.toggle("is-on", open);
         qrToggle.setAttribute("aria-expanded", String(open));
       },
     });
+    const disableSharing = () => {
+      activeShareUrl = "";
+      urlField.value = "";
+      urlField.disabled = true;
+      copyBar.hidden = true;
+      copyBtn.hidden = true;
+      copyBtn.disabled = true;
+      if (shareBtn) { shareBtn.hidden = true; shareBtn.disabled = true; }
+      copiedBadge.hidden = true;
+      qrPanel.hidden = true;
+      qrToggle.hidden = true;
+      qrToggle.disabled = true;
+      qrBox.textContent = "";
+      const qrDlg = $("qr-dialog");
+      if (qrDlg?.open) { try { qrDlg.close(); } catch {} }
+      if ($("qr-dialog-svg")) $("qr-dialog-svg").textContent = "";
+    };
     try {
       qrBox.innerHTML = (await import("./qr.js")).renderQrSvg(shareUrl);
       qrToggle.hidden = false;
@@ -813,10 +852,15 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
       if (firewallShown || delivered || cancelled || dc.readyState === "open") return;
       firewallShown = true;
       if (iceTimeoutTimer) { clearTimeout(iceTimeoutTimer); iceTimeoutTimer = null; }
+      disableSharing();
+      stampSlot.innerHTML = renderSealSvg(roomSha, { broken: true, tone: "burn" });
+      headingEl.textContent = "Direct transfer blocked.";
+      summaryEl.textContent = "Transfer stopped on this device because the direct connection timed out.";
       statusPill.className = "pill-burn";
       statusPill.textContent = "Firewall blocked";
       progText.textContent = "Could not open a direct peer-to-peer connection.";
       firewallBox.hidden = false;
+      cancelBtn.hidden = true;
       teardown(true).catch(() => {});
     };
     pc.addEventListener("iceconnectionstatechange", () => {
@@ -834,8 +878,16 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
         if (delivered || cancelBtn.disabled) return;
         cancelBtn.disabled = true;
         const wasPaired = paired;
-        const result = await teardown(true);
+        // Disable all sharing/copy surfaces and update UI immediately before remote DELETE completes.
+        disableSharing();
         stampSlot.innerHTML = renderSealSvg(roomSha, { broken: true, tone: "burn" });
+        headingEl.textContent = "Stopping direct transfer...";
+        summaryEl.textContent = "Transfer stopped on this device. Waiting for server cleanup...";
+        statusPill.className = "pill-code mono";
+        statusPill.textContent = "Stopping...";
+        progText.textContent = "Local channel closed. Requesting server signaling cleanup...";
+        cancelBtn.hidden = true;
+        const result = await teardown(true);
         headingEl.textContent = "Direct transfer cancelled.";
         const remoteNote = wasPaired ? " Any data already received by the other device is not removed." : "";
         if (result.cleanup === "confirmed") {
@@ -848,12 +900,6 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
           statusPill.textContent = "Cleanup unconfirmed";
           progText.textContent = "Stopped on this device. Server signaling cleanup was not confirmed (rooms expire within 10 minutes).";
         }
-        urlField.value = "";
-        copyBtn.hidden = true;
-        if (shareBtn) shareBtn.hidden = true;
-        qrPanel.hidden = true;
-        qrToggle.hidden = true;
-        cancelBtn.hidden = true;
       },
     });
     const newBtn = el("button", {
@@ -891,7 +937,7 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
     copiedBadge.hidden = !(await copyText(shareUrl));
 
     // Clean up if user navigates away or starts a new drop
-    st.senderCleanup = () => { teardown(!delivered).catch(() => {}); };
+    st.senderCleanup = () => { disableSharing(); teardown(!delivered).catch(() => {}); };
 
     // Handle incoming control acks from receiver
     dc.addEventListener("message", (ev) => {
@@ -899,8 +945,14 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
       const data = new Uint8Array(ev.data);
       if (!data.byteLength) return;
       if (data[0] === CTRL_CANCEL) {
+        disableSharing();
+        stampSlot.innerHTML = renderSealSvg(roomSha, { broken: true, tone: "burn" });
+        headingEl.textContent = "Direct transfer cancelled.";
+        summaryEl.textContent = "The receiver closed the transfer before completion.";
+        statusPill.className = "pill-burn";
         statusPill.textContent = "Cancelled by receiver";
         progText.textContent = "Receiver closed the transfer.";
+        cancelBtn.hidden = true;
         teardown(false).catch(() => {});
       }
     });
@@ -972,6 +1024,7 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
         if (cancelled) return;
 
         delivered = true;
+        disableSharing();
         bar.setPercent(100);
         headingEl.textContent = "Delivered directly.";
         summaryEl.textContent = `${formatBytes(totalBytes)} sent directly and confirmed by the receiver. File content did not pass through our servers (encrypted connection signaling used the server only to pair).`;
@@ -982,9 +1035,14 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
         await teardown(false);
       } catch (e) {
         if (!cancelled) {
+          disableSharing();
+          stampSlot.innerHTML = renderSealSvg(roomSha, { broken: true, tone: "burn" });
+          headingEl.textContent = "Direct transfer interrupted.";
+          summaryEl.textContent = "Connection ended before receiver confirmation.";
           statusPill.className = "pill-burn";
           statusPill.textContent = "Transfer interrupted";
           progText.textContent = e?.message || "Direct connection closed.";
+          cancelBtn.hidden = true;
         }
         await teardown(false);
       }
@@ -995,9 +1053,14 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
     const pollAnswer = async () => {
       if (cancelled || !roomId || !senderToken) return;
       if (Date.now() >= expiresAtMs) {
+        disableSharing();
+        stampSlot.innerHTML = renderSealSvg(roomSha, { broken: true, tone: "burn" });
+        headingEl.textContent = "Direct transfer expired.";
+        summaryEl.textContent = "The 10-minute pairing window ended. Start a new transfer to generate a fresh link.";
         statusPill.className = "pill-burn";
         statusPill.textContent = "Expired (10 min)";
         progText.textContent = "Signaling room expired automatically.";
+        cancelBtn.hidden = true;
         await teardown(false);
         return;
       }
@@ -1015,8 +1078,13 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
           return;
         }
         if (r.status === 404) {
+          disableSharing();
+          stampSlot.innerHTML = renderSealSvg(roomSha, { broken: true, tone: "burn" });
+          headingEl.textContent = "Direct transfer expired.";
+          summaryEl.textContent = "The signaling room is no longer active. Start a new transfer to share a fresh link.";
           statusPill.className = "pill-burn";
           statusPill.textContent = "Expired";
+          cancelBtn.hidden = true;
           await teardown(false);
           return;
         }
@@ -1035,11 +1103,21 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
         }
       } catch (e) {
         if (!cancelled) {
+          disableSharing();
+          stampSlot.innerHTML = renderSealSvg(roomSha, { broken: true, tone: "burn" });
+          headingEl.textContent = "Direct transfer stopped.";
+          summaryEl.textContent = "Transfer stopped on this device after a signaling error. Cleaning up server room...";
           statusPill.className = "pill-burn";
           statusPill.textContent = "Handshake error";
           progText.textContent = e?.message || "Could not verify encrypted peer answer.";
+          cancelBtn.hidden = true;
         }
-        await teardown(true);
+        const resDel = await teardown(true);
+        if (!delivered) {
+          summaryEl.textContent = resDel.cleanup === "confirmed"
+            ? "Transfer stopped on this device after a signaling error. Server cleanup confirmed."
+            : "Transfer stopped on this device after a signaling error. Server cleanup is unconfirmed.";
+        }
         return;
       }
       delayMs = Math.min(3000, Math.round(delayMs * 1.2));
@@ -1047,7 +1125,7 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
     };
     pollTimer = setTimeout(pollAnswer, delayMs);
 
-    return { mode: "p2p", id: roomId, url: shareUrl, sealCode };
+    return { ok: true, mode: "p2p", id: roomId, url: shareUrl, sealCode };
   } catch (e) {
     await teardown(true);
     throw e;
@@ -1058,7 +1136,8 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
 // 6. Receiver Live P2P Flow (/p/<id>#p2p.<keyB64url>)
 // ---------------------------------------------------------------------------
 
-export async function mountP2pReceiver(mount, roomId, onNewDrop) {
+export async function mountP2pReceiver(mount, roomId, onNewDrop, options = {}) {
+  const onOpenAnother = typeof options.onOpenAnother === "function" ? options.onOpenAnother : null;
   mount.className = "paper-card sealed-card";
   mount.textContent = "";
   mount.append(el("p", { class: "body-muted", text: "Checking direct transfer link..." }));
@@ -1066,7 +1145,7 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop) {
   let frag;
   try { frag = parseP2pFragment(location.hash); } catch { frag = { mode: "none" }; }
   if (frag.mode !== "p2p") {
-    showP2pMessage(mount, "Missing transfer key.", "Ask the sender for the complete link.", onNewDrop);
+    showP2pMessage(mount, "Missing transfer key.", "Ask the sender for the complete link.", onNewDrop, { onOpenAnother });
     return () => {};
   }
   try {
@@ -1083,11 +1162,13 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop) {
   let objectUrls = [];
   let closed = false;
   let received = false;
+  let escHandler = null;
 
   const cleanup = () => {
     if (closed) return;
     closed = true;
     if (recvIceTimer) { clearTimeout(recvIceTimer); recvIceTimer = null; }
+    if (escHandler) { window.removeEventListener("keydown", escHandler); escHandler = null; }
     window.removeEventListener("pagehide", cleanup);
     try { if (!received && dc?.readyState === "open") dc.send(wrapControl(CTRL_CANCEL)); } catch {}
     try { dc?.close(); } catch {}
@@ -1095,6 +1176,7 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop) {
     keyBytes.fill(0);
     for (const u of objectUrls) URL.revokeObjectURL(u);
     objectUrls = [];
+    mount.textContent = "";
   };
   window.addEventListener("pagehide", cleanup);
 
@@ -1104,359 +1186,404 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop) {
       mount,
       "Direct transfer unavailable in this browser.",
       "WebRTC is disabled here (for example in Tor Browser). Ask the sender to share a standard link (up to 50 MB) or Offline .html file instead.",
-      onNewDrop
+      onNewDrop,
+      { onOpenAnother }
     );
     return () => {};
   }
 
-  let offerRes;
-  try {
-    offerRes = await fetch(`/api/v1/p2p/${encodeURIComponent(roomId)}/offer`, { cache: "no-store" });
-  } catch {
-    cleanup();
-    showP2pMessage(mount, "Could not reach signaling server.", "Check your connection and try again.", onNewDrop);
-    return () => {};
-  }
+  async function loadOffer() {
+    if (closed) return;
+    mount.className = "paper-card sealed-card";
+    mount.textContent = "";
+    mount.append(el("p", { class: "body-muted", text: "Checking direct transfer link..." }));
 
-  if (offerRes.status === 409) {
-    cleanup();
-    showP2pMessage(mount, "Already claimed.", "Another device already connected to this direct link.", onNewDrop);
-    return () => {};
-  }
-  if (!offerRes.ok) {
-    cleanup();
-    showP2pMessage(mount, "This link is no longer available.", "The sender closed their tab, cancelled it, or the 10-minute window expired.", onNewDrop);
-    return () => {};
-  }
-
-  let offerObj;
-  try {
-    const encOffer = new Uint8Array(await offerRes.arrayBuffer());
-    offerObj = await decryptSignal(encOffer, keyBytes, "offer");
-    if (offerObj.type !== "offer" || typeof offerObj.sdp !== "string") {
-      throw new Error("Malformed encrypted offer");
-    }
-  } catch (e) {
-    cleanup();
-    showP2pMessage(mount, "Invalid link key.", e?.message || "Could not verify the encrypted connection handshake.", onNewDrop);
-    return () => {};
-  }
-
-  const roomSha = await sha256Hex(ENC.encode(roomId));
-  const stampSlot = el("div", { class: "seal-slot", title: "Unique visual seal derived from this drop's math. It changes for every drop and opens when read." });
-  stampSlot.innerHTML = renderSealSvg(roomSha, { tone: "jade" });
-  const totalBytes = Number(offerObj.totalBytes) || 0;
-  const fileCount = Number(offerObj.fileCount) || 0;
-  const desc = `${formatBytes(totalBytes)}${fileCount ? ` · ${fileCount} file${fileCount > 1 ? "s" : ""}` : ""}${offerObj.hasPass ? " · Passphrase protected" : ""} · File content streams directly from the sender after encrypted server signaling.`;
-
-  const errLine = el("p", { class: "alert-err", role: "alert", hidden: true });
-  const bar = makeProgressBar();
-  const progText = el("span", { class: "caption mono", text: "Ready to connect directly" });
-  const progBox = el("div", { class: "p2p-progress", hidden: true }, progText, bar.el);
-
-  const passIn = el("input", {
-    type: "password",
-    class: "input",
-    placeholder: "Enter password to unlock",
-    autocomplete: "off",
-  });
-  const passBtn = el("button", { type: "button", class: "btn-primary btn-sm", text: "Unlock stream" });
-  const passBox = el("div", { class: "stack", hidden: true },
-    el("label", { class: "label-sm", text: "Passphrase required to start stream" }),
-    el("div", { class: "share-strip" }, passIn, passBtn)
-  );
-
-  const connectBtn = el("button", { type: "button", class: "btn-primary", text: "Connect & receive" });
-  const recvFirewallBox = el("div", { class: "alert-soft", hidden: true },
-    el("span", { text: FIREWALL_FALLBACK_MSG }),
-    el("div", { class: "row" },
-      el("a", { href: "/brave-new-local.html", download: "brave-new-local.html", class: "btn-outline btn-sm", text: "Save offline app" }),
-      el("a", { href: "/brave-cli.mjs", download: "brave-cli.mjs", class: "btn-outline btn-sm", text: "Download local CLI" })
-    )
-  );
-  const cancelBtn = el("button", {
-    type: "button",
-    class: "btn-outline btn-sm",
-    text: "Send your own",
-    onclick: () => { cleanup(); onNewDrop(); },
-  });
-
-  mount.textContent = "";
-  mount.append(
-    el("div", { class: "seal-lead" },
-      stampSlot,
-      el("div", { class: "seal-copy" },
-        el("h1", { class: "serif-h", text: "Direct transfer waiting." }),
-        el("p", { class: "body-muted", text: desc })
-      )
-    ),
-    progBox,
-    recvFirewallBox,
-    passBox,
-    errLine,
-    el("div", { class: "row" }, connectBtn, cancelBtn)
-  );
-
-  connectBtn.addEventListener("click", async () => {
-    errLine.hidden = true;
-    connectBtn.disabled = true;
-    connectBtn.textContent = "Connecting directly...";
-    progBox.hidden = false;
-    progText.textContent = "Encrypting WebRTC handshake locally...";
-
+    let offerRes;
     try {
-      pc = new RTCPeerConnection(ICE_CONFIG);
-      const triggerRecvFirewall = () => {
-        if (recvFirewallShown || closed || dc?.readyState === "open") return;
-        recvFirewallShown = true;
-        if (recvIceTimer) { clearTimeout(recvIceTimer); recvIceTimer = null; }
-        progText.textContent = "Direct peer-to-peer connection timed out.";
-        recvFirewallBox.hidden = false;
-        cleanup();
-      };
-      pc.addEventListener("iceconnectionstatechange", () => {
-        if (pc.iceConnectionState === "failed") triggerRecvFirewall();
-      });
-      pc.addEventListener("connectionstatechange", () => {
-        if (pc.connectionState === "failed") triggerRecvFirewall();
-      });
-      let decryptor = null;
-      let manifest = null;
-      const hasher = new StreamingSha256();
-      let receivedFiles = [];
-      let curFileIdx = 0;
-      let curFileRecv = 0;
-      let curFileParts = [];
-      let recvPlain = 0;
-      let recvChunks = 0;
-      let tStart = 0;
-      let lastUi = 0;
-      let frameQueue = Promise.resolve();
-
-      const finishCurrentFile = () => {
-        if (!manifest || curFileIdx >= manifest.files.length) return;
-        const fMeta = manifest.files[curFileIdx];
-        const mime = safeDownloadMime(fMeta.type);
-        receivedFiles.push({
-          name: sanitizeFilename(fMeta.name, "file.bin"),
-          type: mime,
-          size: fMeta.size,
-          blob: new Blob(curFileParts, { type: mime }),
-        });
-        curFileParts = [];
-        curFileRecv = 0;
-        curFileIdx++;
-      };
-
-      const ingestFileBytes = (chunk) => {
-        let pos = 0;
-        while (pos < chunk.byteLength && curFileIdx < manifest.files.length) {
-          const need = manifest.files[curFileIdx].size - curFileRecv;
-          if (need === 0) { finishCurrentFile(); continue; }
-          const take = Math.min(need, chunk.byteLength - pos);
-          curFileParts.push(chunk.slice(pos, pos + take));
-          curFileRecv += take;
-          pos += take;
-          if (curFileRecv === manifest.files[curFileIdx].size) finishCurrentFile();
-        }
-        while (curFileIdx < manifest.files.length && manifest.files[curFileIdx].size === 0) {
-          finishCurrentFile();
-        }
-      };
-
-      const startWithHeader = async (hdrBytes, passStr = "") => {
-        decryptor = await createStreamDecryptor(hdrBytes, { keyBytes, passphrase: passStr });
-        passBox.hidden = true;
-        errLine.hidden = true;
-        tStart = performance.now();
-        progText.textContent = "Key verified · Receiving encrypted transfer...";
-        dc.send(wrapControl(CTRL_READY));
-      };
-
-      pc.addEventListener("datachannel", (ev) => {
-        if (recvIceTimer) { clearTimeout(recvIceTimer); recvIceTimer = null; }
-        dc = ev.channel;
-        dc.binaryType = "arraybuffer";
-        dc.addEventListener("close", () => {
-          if (received) {
-            try { pc.close(); } catch {}
-          } else if (!closed) {
-            errLine.textContent = "Connection closed before the transfer finished.";
-            errLine.hidden = false;
-            cleanup();
-          }
-        }, { once: true });
-
-        dc.addEventListener("message", (msgEv) => {
-          if (closed || received) return;
-          const pkt = new Uint8Array(msgEv.data);
-          if (!pkt.byteLength) return;
-          const ctrl = pkt[0];
-          const body = pkt.subarray(1);
-
-          if (ctrl === CTRL_CANCEL) {
-            errLine.textContent = "Sender cancelled the transfer.";
-            errLine.hidden = false;
-            cleanup();
-            return;
-          }
-
-          if (ctrl === CTRL_HEADER) {
-            frameQueue = frameQueue.then(async () => {
-              const info = parseStreamHeaderInfo(body);
-              const hdrCopy = new Uint8Array(body);
-              if (info.hasPassphrase) {
-                progText.textContent = "Connected · Enter the password to begin";
-                passBox.hidden = false;
-                passIn.focus();
-                const attemptUnlock = async () => {
-                  errLine.hidden = true;
-                  passBtn.disabled = true;
-                  passBtn.textContent = "Checking...";
-                  try {
-                    await startWithHeader(hdrCopy, passIn.value);
-                    passIn.value = "";
-                  } catch (ex) {
-                    errLine.textContent = ex?.message || "Incorrect passphrase. Try again.";
-                    errLine.hidden = false;
-                    passIn.focus();
-                    passIn.select();
-                  } finally {
-                    passBtn.disabled = false;
-                    passBtn.textContent = "Unlock stream";
-                  }
-                };
-                passBtn.onclick = attemptUnlock;
-                passIn.onkeydown = (ke) => { if (ke.key === "Enter") { ke.preventDefault(); attemptUnlock(); } };
-              } else {
-                await startWithHeader(hdrCopy, "");
-              }
-            }).catch((ex) => {
-              errLine.textContent = ex?.message || "Could not verify P2P stream header.";
-              errLine.hidden = false;
-            });
-            return;
-          }
-
-          if (ctrl === CTRL_FRAME) {
-            const copy = new Uint8Array(body);
-            frameQueue = frameQueue.then(async () => {
-              if (closed || received) return;
-              if (!decryptor) throw new Error("Received frame before stream header");
-              const res = await decryptor.decryptFrame(copy);
-              recvChunks++;
-              if (res.frameType === FRAME_MANIFEST) {
-                hasher.update(res.plaintext);
-                manifest = JSON.parse(DEC.decode(res.plaintext));
-                if (manifest.note) recvPlain += ENC.encode(manifest.note).byteLength;
-                while (curFileIdx < (manifest.files?.length || 0) && manifest.files[curFileIdx].size === 0) {
-                  finishCurrentFile();
-                }
-              } else if (res.frameType === FRAME_DATA) {
-                hasher.update(res.plaintext);
-                ingestFileBytes(res.plaintext);
-                recvPlain += res.plaintext.byteLength;
-                const now = performance.now();
-                if (now - lastUi >= 90 || recvPlain >= totalBytes) {
-                  lastUi = now;
-                  const pct = Math.min(99, (recvPlain / Math.max(1, totalBytes)) * 100);
-                  const elapsedSec = Math.max(0.05, (now - tStart) / 1000);
-                  bar.setPercent(pct);
-                  progText.textContent = `${formatBytes(recvPlain)} / ${formatBytes(totalBytes)} · ${formatRate(recvPlain / elapsedSec)} · ${Math.round(pct)}%`;
-                }
-              } else if (res.frameType === FRAME_TRAILER && res.fin === 1) {
-                const trailer = JSON.parse(DEC.decode(res.plaintext));
-                const actualHex = hasher.digestHex();
-                if (trailer.sha256Hex !== actualHex) {
-                  throw new Error("Stream SHA-256 verification failed");
-                }
-                if (trailer.totalChunks !== recvChunks) {
-                  throw new Error("Stream chunk count mismatch");
-                }
-                if (!manifest || receivedFiles.length !== manifest.files.length ||
-                    recvPlain !== trailer.totalPlainBytes || recvPlain !== totalBytes) {
-                  throw new Error("Incomplete direct transfer.");
-                }
-                let verifiedSender = null;
-                if (manifest.auth) {
-                  if (receivedFiles.some((rf) => rf.size > MAX_SIGNED_FILE_BYTES)) {
-                    throw new Error("Cannot verify signed direct transfers with files over 25 MiB.");
-                  }
-                  const authMod = await import("./safety-auth.js");
-                  const authFiles = [];
-                  try {
-                    for (const [i, rf] of receivedFiles.entries()) {
-                      const { name, type } = manifest.files[i];
-                      authFiles.push({ name, type, bytes: new Uint8Array(await rf.blob.arrayBuffer()) });
-                    }
-                    verifiedSender = await authMod.verifyEnvelopeAuth({ note: manifest.note || "", files: authFiles, auth: manifest.auth });
-                    if (!verifiedSender?.verified) throw new Error("Could not verify sender.");
-                  } finally {
-                    for (const af of authFiles) af.bytes.fill(0);
-                  }
-                }
-                if (closed) return;
-                keyBytes.fill(0);
-                renderP2pReceived(mount, {
-                  note: manifest.note || "",
-                  files: receivedFiles,
-                  sha256Hex: actualHex,
-                  cmt4Hex: decryptor.cmt4Hex,
-                  verifiedSender,
-                  registerUrl: (u) => objectUrls.push(u),
-                  onClear: () => { cleanup(); if (location.pathname !== "/") history.replaceState(null, "", "/"); onNewDrop(); },
-                });
-                received = true;
-                bar.setPercent(100);
-                // Let the sender close the channel after it receives the acknowledgement.
-                try { dc.send(wrapControl(CTRL_DONE)); } catch {
-                  mount.append(el("p", { class: "alert-soft", text: "Received here, but the sender may not have confirmation." }));
-                }
-              }
-            }).catch((ex) => {
-              errLine.textContent = ex?.message || "P2P decryption failed.";
-              errLine.hidden = false;
-              cleanup();
-            });
-          }
-        });
-      });
-
-      await pc.setRemoteDescription({ type: "offer", sdp: offerObj.sdp });
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      await waitForIceGathering(pc, ICE_GATHER_TIMEOUT_MS);
-
-      const encAnswer = await encryptSignal(
-        { v: 1, type: "answer", sdp: pc.localDescription.sdp, roomId },
-        keyBytes,
-        "answer"
+      offerRes = await fetch(`/api/v1/p2p/${encodeURIComponent(roomId)}/offer`, { cache: "no-store" });
+    } catch {
+      if (closed) return;
+      showP2pMessage(
+        mount,
+        "Could not reach signaling server.",
+        "Check your connection and try again. Your transfer key is still held in this tab.",
+        () => { cleanup(); onNewDrop(); },
+        { onRetry: loadOffer, onOpenAnother: onOpenAnother ? () => { cleanup(); onOpenAnother(); } : null }
       );
-      const postRes = await fetch(`/api/v1/p2p/${encodeURIComponent(roomId)}/answer`, {
-        method: "POST",
-        headers: { "Content-Type": "application/octet-stream" },
-        body: encAnswer,
-      });
-      if (postRes.status === 409) throw new Error("Another device already claimed this P2P link.");
-      if (!postRes.ok) throw new Error(`Could not send encrypted answer (${postRes.status})`);
-
-      progText.textContent = "Encrypted answer sent · Opening peer-to-peer channel...";
-      connectBtn.hidden = true;
-      recvIceTimer = setTimeout(triggerRecvFirewall, P2P_ICE_TIMEOUT_MS);
-    } catch (e) {
-      errLine.textContent = e?.message || "Could not connect directly.";
-      errLine.hidden = false;
-      connectBtn.disabled = false;
-      connectBtn.textContent = "Connect & receive";
+      return;
     }
-  });
+    if (closed) return;
 
-  return cleanup;
+    if (offerRes.status === 429) {
+      showP2pMessage(
+        mount,
+        "Too many requests right now.",
+        "Signaling is temporarily rate-limited. Wait a moment and try again in this tab.",
+        () => { cleanup(); onNewDrop(); },
+        { onRetry: loadOffer, onOpenAnother: onOpenAnother ? () => { cleanup(); onOpenAnother(); } : null }
+      );
+      return;
+    }
+    if (offerRes.status === 503 || offerRes.status >= 500) {
+      showP2pMessage(
+        mount,
+        "Signaling service temporarily unavailable.",
+        "No connection was made. Wait a moment and try again in this tab.",
+        () => { cleanup(); onNewDrop(); },
+        { onRetry: loadOffer, onOpenAnother: onOpenAnother ? () => { cleanup(); onOpenAnother(); } : null }
+      );
+      return;
+    }
+    if (offerRes.status === 409) {
+      cleanup();
+      showP2pMessage(mount, "Already claimed.", "Another device already connected to this direct link.", onNewDrop, { onOpenAnother });
+      return;
+    }
+    if (!offerRes.ok) {
+      cleanup();
+      showP2pMessage(mount, "This link is no longer available.", "The sender closed their tab, cancelled it, or the 10-minute window expired.", onNewDrop, { onOpenAnother });
+      return;
+    }
+
+    let offerObj;
+    try {
+      const encOffer = new Uint8Array(await offerRes.arrayBuffer());
+      offerObj = await decryptSignal(encOffer, keyBytes, "offer");
+      if (offerObj.type !== "offer" || typeof offerObj.sdp !== "string") {
+        throw new Error("Malformed encrypted offer");
+      }
+    } catch (e) {
+      cleanup();
+      showP2pMessage(mount, "Invalid link key.", e?.message || "Could not verify the encrypted connection handshake.", onNewDrop, { onOpenAnother });
+      return;
+    }
+    if (closed) return;
+
+    await mountOfferReady(offerObj);
+  }
+
+  async function mountOfferReady(offerObj) {
+    const roomSha = await sha256Hex(ENC.encode(roomId));
+    if (closed) return;
+    const stampSlot = el("div", { class: "seal-slot", title: "Unique visual seal derived from this drop's math. It changes for every drop and opens when read." });
+    stampSlot.innerHTML = renderSealSvg(roomSha, { tone: "jade" });
+    const totalBytes = Number(offerObj.totalBytes) || 0;
+    const fileCount = Number(offerObj.fileCount) || 0;
+    const desc = `${formatBytes(totalBytes)}${fileCount ? ` · ${fileCount} file${fileCount > 1 ? "s" : ""}` : ""}${offerObj.hasPass ? " · Passphrase protected" : ""} · File content streams directly from the sender after encrypted server signaling.`;
+
+    const errLine = el("p", { class: "alert-err", role: "alert", hidden: true });
+    const bar = makeProgressBar();
+    const progText = el("span", { class: "caption mono", text: "Ready to connect directly" });
+    const progBox = el("div", { class: "p2p-progress", hidden: true }, progText, bar.el);
+
+    const passIn = el("input", {
+      type: "password",
+      class: "input",
+      placeholder: "Enter password to unlock",
+      autocomplete: "off",
+    });
+    const passBtn = el("button", { type: "button", class: "btn-primary btn-sm", text: "Unlock stream" });
+    const passBox = el("div", { class: "stack", hidden: true },
+      el("label", { class: "label-sm", text: "Passphrase required to start stream" }),
+      el("div", { class: "share-strip" }, passIn, passBtn)
+    );
+
+    const connectBtn = el("button", { type: "button", class: "btn-primary", text: "Connect & receive" });
+    const recvFirewallBox = el("div", { class: "alert-soft", hidden: true },
+      el("span", { text: FIREWALL_FALLBACK_MSG }),
+      el("div", { class: "row" },
+        el("a", { href: "/brave-new-local.html", download: "brave-new-local.html", class: "btn-outline btn-sm", text: "Save offline app" }),
+        el("a", { href: "/brave-cli.mjs", download: "brave-cli.mjs", class: "btn-outline btn-sm", text: "Download local CLI" })
+      )
+    );
+    const cancelBtn = el("button", {
+      type: "button",
+      class: "btn-outline btn-sm",
+      text: "Send your own",
+      onclick: () => { cleanup(); onNewDrop(); },
+    });
+
+    mount.textContent = "";
+    mount.append(
+      el("div", { class: "seal-lead" },
+        stampSlot,
+        el("div", { class: "seal-copy" },
+          el("h1", { class: "serif-h", text: "Direct transfer waiting." }),
+          el("p", { class: "body-muted", text: desc })
+        )
+      ),
+      progBox,
+      recvFirewallBox,
+      passBox,
+      errLine,
+      el("div", { class: "row" }, connectBtn, cancelBtn)
+    );
+
+    connectBtn.addEventListener("click", async () => {
+      errLine.hidden = true;
+      connectBtn.disabled = true;
+      connectBtn.textContent = "Connecting directly...";
+      progBox.hidden = false;
+      progText.textContent = "Encrypting WebRTC handshake locally...";
+
+      try {
+        pc = new RTCPeerConnection(ICE_CONFIG);
+        const triggerRecvFirewall = () => {
+          if (recvFirewallShown || closed || dc?.readyState === "open") return;
+          recvFirewallShown = true;
+          if (recvIceTimer) { clearTimeout(recvIceTimer); recvIceTimer = null; }
+          progText.textContent = "Direct peer-to-peer connection timed out.";
+          recvFirewallBox.hidden = false;
+          try { dc?.close(); } catch {}
+          try { pc?.close(); } catch {}
+        };
+        pc.addEventListener("iceconnectionstatechange", () => {
+          if (pc.iceConnectionState === "failed") triggerRecvFirewall();
+        });
+        pc.addEventListener("connectionstatechange", () => {
+          if (pc.connectionState === "failed") triggerRecvFirewall();
+        });
+        let decryptor = null;
+        let manifest = null;
+        const hasher = new StreamingSha256();
+        let receivedFiles = [];
+        let curFileIdx = 0;
+        let curFileRecv = 0;
+        let curFileParts = [];
+        let recvPlain = 0;
+        let recvChunks = 0;
+        let tStart = 0;
+        let lastUi = 0;
+        let frameQueue = Promise.resolve();
+
+        const finishCurrentFile = () => {
+          if (!manifest || curFileIdx >= manifest.files.length) return;
+          const fMeta = manifest.files[curFileIdx];
+          const mime = safeDownloadMime(fMeta.type);
+          receivedFiles.push({
+            name: sanitizeFilename(fMeta.name, "file.bin"),
+            type: mime,
+            size: fMeta.size,
+            blob: new Blob(curFileParts, { type: mime }),
+          });
+          curFileParts = [];
+          curFileRecv = 0;
+          curFileIdx++;
+        };
+
+        const ingestFileBytes = (chunk) => {
+          let pos = 0;
+          while (pos < chunk.byteLength && curFileIdx < manifest.files.length) {
+            const need = manifest.files[curFileIdx].size - curFileRecv;
+            if (need === 0) { finishCurrentFile(); continue; }
+            const take = Math.min(need, chunk.byteLength - pos);
+            curFileParts.push(chunk.slice(pos, pos + take));
+            curFileRecv += take;
+            pos += take;
+            if (curFileRecv === manifest.files[curFileIdx].size) finishCurrentFile();
+          }
+          while (curFileIdx < manifest.files.length && manifest.files[curFileIdx].size === 0) {
+            finishCurrentFile();
+          }
+        };
+
+        const startWithHeader = async (hdrBytes, passStr = "") => {
+          decryptor = await createStreamDecryptor(hdrBytes, { keyBytes, passphrase: passStr });
+          passBox.hidden = true;
+          errLine.hidden = true;
+          tStart = performance.now();
+          progText.textContent = "Key verified · Receiving encrypted transfer...";
+          dc.send(wrapControl(CTRL_READY));
+        };
+
+        pc.addEventListener("datachannel", (ev) => {
+          if (recvIceTimer) { clearTimeout(recvIceTimer); recvIceTimer = null; }
+          dc = ev.channel;
+          dc.binaryType = "arraybuffer";
+          dc.addEventListener("close", () => {
+            if (received) {
+              try { pc.close(); } catch {}
+            } else if (!closed) {
+              errLine.textContent = "Connection closed before the transfer finished.";
+              errLine.hidden = false;
+              try { pc.close(); } catch {}
+            }
+          }, { once: true });
+
+          dc.addEventListener("message", (msgEv) => {
+            if (closed || received) return;
+            const pkt = new Uint8Array(msgEv.data);
+            if (!pkt.byteLength) return;
+            const ctrl = pkt[0];
+            const body = pkt.subarray(1);
+
+            if (ctrl === CTRL_CANCEL) {
+              errLine.textContent = "Sender cancelled the transfer.";
+              errLine.hidden = false;
+              try { dc?.close(); } catch {}
+              try { pc?.close(); } catch {}
+              return;
+            }
+
+            if (ctrl === CTRL_HEADER) {
+              frameQueue = frameQueue.then(async () => {
+                const info = parseStreamHeaderInfo(body);
+                const hdrCopy = new Uint8Array(body);
+                if (info.hasPassphrase) {
+                  progText.textContent = "Connected · Enter the password to begin";
+                  passBox.hidden = false;
+                  passIn.focus();
+                  const attemptUnlock = async () => {
+                    errLine.hidden = true;
+                    passBtn.disabled = true;
+                    passBtn.textContent = "Checking...";
+                    try {
+                      await startWithHeader(hdrCopy, passIn.value);
+                      passIn.value = "";
+                    } catch (ex) {
+                      errLine.textContent = ex?.message || "Incorrect passphrase. Try again.";
+                      errLine.hidden = false;
+                      passIn.focus();
+                      passIn.select();
+                    } finally {
+                      passBtn.disabled = false;
+                      passBtn.textContent = "Unlock stream";
+                    }
+                  };
+                  passBtn.onclick = attemptUnlock;
+                  passIn.onkeydown = (ke) => { if (ke.key === "Enter") { ke.preventDefault(); attemptUnlock(); } };
+                } else {
+                  await startWithHeader(hdrCopy, "");
+                }
+              }).catch((ex) => {
+                errLine.textContent = ex?.message || "Could not verify P2P stream header.";
+                errLine.hidden = false;
+              });
+              return;
+            }
+
+            if (ctrl === CTRL_FRAME) {
+              const copy = new Uint8Array(body);
+              frameQueue = frameQueue.then(async () => {
+                if (closed || received) return;
+                if (!decryptor) throw new Error("Received frame before stream header");
+                const res = await decryptor.decryptFrame(copy);
+                recvChunks++;
+                if (res.frameType === FRAME_MANIFEST) {
+                  hasher.update(res.plaintext);
+                  manifest = JSON.parse(DEC.decode(res.plaintext));
+                  if (manifest.note) recvPlain += ENC.encode(manifest.note).byteLength;
+                  while (curFileIdx < (manifest.files?.length || 0) && manifest.files[curFileIdx].size === 0) {
+                    finishCurrentFile();
+                  }
+                } else if (res.frameType === FRAME_DATA) {
+                  hasher.update(res.plaintext);
+                  ingestFileBytes(res.plaintext);
+                  recvPlain += res.plaintext.byteLength;
+                  const now = performance.now();
+                  if (now - lastUi >= 90 || recvPlain >= totalBytes) {
+                    lastUi = now;
+                    const pct = Math.min(99, (recvPlain / Math.max(1, totalBytes)) * 100);
+                    const elapsedSec = Math.max(0.05, (now - tStart) / 1000);
+                    bar.setPercent(pct);
+                    progText.textContent = `${formatBytes(recvPlain)} / ${formatBytes(totalBytes)} · ${formatRate(recvPlain / elapsedSec)} · ${Math.round(pct)}%`;
+                  }
+                } else if (res.frameType === FRAME_TRAILER && res.fin === 1) {
+                  const trailer = JSON.parse(DEC.decode(res.plaintext));
+                  const actualHex = hasher.digestHex();
+                  if (trailer.sha256Hex !== actualHex) {
+                    throw new Error("Stream SHA-256 verification failed");
+                  }
+                  if (trailer.totalChunks !== recvChunks) {
+                    throw new Error("Stream chunk count mismatch");
+                  }
+                  if (!manifest || receivedFiles.length !== manifest.files.length ||
+                      recvPlain !== trailer.totalPlainBytes || recvPlain !== totalBytes) {
+                    throw new Error("Incomplete direct transfer.");
+                  }
+                  let verifiedSender = null;
+                  if (manifest.auth) {
+                    if (receivedFiles.some((rf) => rf.size > MAX_SIGNED_FILE_BYTES)) {
+                      throw new Error("Cannot verify signed direct transfers with files over 25 MiB.");
+                    }
+                    const authMod = await import("./safety-auth.js");
+                    const authFiles = [];
+                    try {
+                      for (const [i, rf] of receivedFiles.entries()) {
+                        const { name, type } = manifest.files[i];
+                        authFiles.push({ name, type, bytes: new Uint8Array(await rf.blob.arrayBuffer()) });
+                      }
+                      verifiedSender = await authMod.verifyEnvelopeAuth({ note: manifest.note || "", files: authFiles, auth: manifest.auth });
+                      if (!verifiedSender?.verified) throw new Error("Could not verify sender.");
+                    } finally {
+                      for (const af of authFiles) af.bytes.fill(0);
+                    }
+                  }
+                  if (closed) return;
+                  keyBytes.fill(0);
+                  escHandler = renderP2pReceived(mount, {
+                    note: manifest.note || "",
+                    files: receivedFiles,
+                    sha256Hex: actualHex,
+                    cmt4Hex: decryptor.cmt4Hex,
+                    verifiedSender,
+                    registerUrl: (u) => objectUrls.push(u),
+                    onClear: () => { cleanup(); if (location.pathname !== "/") history.replaceState(null, "", "/"); onNewDrop(); },
+                  });
+                  received = true;
+                  bar.setPercent(100);
+                  // Let the sender close the channel after it receives the acknowledgement.
+                  try { dc.send(wrapControl(CTRL_DONE)); } catch {
+                    mount.append(el("p", { class: "alert-soft", text: "Received here, but the sender may not have confirmation." }));
+                  }
+                }
+              }).catch((ex) => {
+                errLine.textContent = ex?.message || "P2P decryption failed.";
+                errLine.hidden = false;
+                try { dc?.close(); } catch {}
+                try { pc?.close(); } catch {}
+              });
+            }
+          });
+        });
+
+        await pc.setRemoteDescription({ type: "offer", sdp: offerObj.sdp });
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        await waitForIceGathering(pc, ICE_GATHER_TIMEOUT_MS);
+
+        const encAnswer = await encryptSignal(
+          { v: 1, type: "answer", sdp: pc.localDescription.sdp, roomId },
+          keyBytes,
+          "answer"
+        );
+        const postRes = await fetch(`/api/v1/p2p/${encodeURIComponent(roomId)}/answer`, {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: encAnswer,
+        });
+        if (postRes.status === 409) throw new Error("Another device already claimed this P2P link.");
+        if (!postRes.ok) throw new Error(`Could not send encrypted answer (${postRes.status})`);
+
+        progText.textContent = "Encrypted answer sent · Opening peer-to-peer channel...";
+        connectBtn.hidden = true;
+        recvIceTimer = setTimeout(triggerRecvFirewall, P2P_ICE_TIMEOUT_MS);
+      } catch (e) {
+        errLine.textContent = e?.message || "Could not connect directly.";
+        errLine.hidden = false;
+        connectBtn.disabled = false;
+        connectBtn.textContent = "Connect & receive";
+      }
+    });
+  }
+
+  await loadOffer();
+  return closed ? () => {} : cleanup;
 }
 
 function renderP2pReceived(mount, { note, files, sha256Hex: digestHex, cmt4Hex, verifiedSender, registerUrl, onClear }) {
   const onEsc = (e) => {
-    if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
+    if (e.key === "Escape" && !document.querySelector("dialog[open]") && !mount.closest?.("[hidden]")) {
       window.removeEventListener("keydown", onEsc);
       onClear();
     }
@@ -1548,14 +1675,19 @@ function renderP2pReceived(mount, { note, files, sha256Hex: digestHex, cmt4Hex, 
       el("button", { type: "button", class: "btn-burn-soft", text: "Clear screen (Esc)", onclick: () => { window.removeEventListener("keydown", onEsc); onClear(); } })
     )
   );
+  return onEsc;
 }
 
-function showP2pMessage(mount, title, message, onNewDrop) {
+function showP2pMessage(mount, title, message, onNewDrop, { onRetry = null, onOpenAnother = null } = {}) {
   mount.className = "paper-card sealed-card";
   mount.textContent = "";
   mount.append(
     el("h1", { class: "serif-h", text: title }),
     el("p", { class: "body-muted", text: message }),
-    el("div", { class: "row" }, el("button", { type: "button", class: "btn-primary btn-sm", text: "Send a private note", onclick: onNewDrop }))
+    el("div", { class: "row" },
+      onRetry ? el("button", { type: "button", class: "btn-primary btn-sm", text: "Try again", onclick: onRetry }) : null,
+      onOpenAnother ? el("button", { type: "button", class: "btn-outline btn-sm", text: "Open another link", onclick: onOpenAnother }) : null,
+      el("button", { type: "button", class: onRetry ? "btn-outline btn-sm" : "btn-primary btn-sm", text: "Send a private note", onclick: onNewDrop })
+    )
   );
 }

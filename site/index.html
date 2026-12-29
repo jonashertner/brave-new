@@ -7,9 +7,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>brave.new</title>
-<meta name="description" content="Private by math. Gone when read. Seal any file or note inside your browser. The key lives only in your link, never on our servers.">
+<meta name="description" content="Private by math. Send a private note or file. Seal any file or note inside your browser. The key lives only in your link, never on our servers.">
 <meta property="og:title" content="brave.new">
-<meta property="og:description" content="Private by math. Gone when read. Seal any file or note inside your browser.">
+<meta property="og:description" content="Private by math. Send a private note or file. Seal any file or note inside your browser.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://brave.new/">
 <meta property="og:image" content="https://brave.new/og.jpg">
@@ -21,7 +21,7 @@
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="/styles.css" integrity="sha256-LAFSCCMPDJR/IR0HmGMlCu+fYuGSwWX7/Rgt/Va0QKU=">
+<link rel="stylesheet" href="/styles.css" integrity="sha256-p+WgezOxGmvT90/zCBWIBLBXgXKA0GMR3/wPSskdxqs=">
 </head>
 <body>
 <a href="#note-input" class="skip-link">Skip to composer</a>
@@ -51,7 +51,7 @@
 <main class="stage-main">
 <section id="view-send" class="room-col" data-brave-view-panel="seal">
 <div id="hero-copy" class="hero-copy">
-<h1 class="hero-title">Private by math.<br>Gone when read.</h1>
+<h1 class="hero-title">Private by math.<br>Send a private note or file.</h1>
 <p class="hero-sub">Seal any file or note inside your browser. Standard links include the unlock key, so keep a copy until delivery is confirmed.</p>
 </div>
 <div id="composer-state" class="paper-card composer-plate">
@@ -71,6 +71,7 @@
 <input type="password" id="pass-input" class="pass-field" placeholder="Add a password (optional)" autocomplete="new-password" data-brave-input="passphrase">
 <button type="button" id="pass-gen" class="quiet-btn" title="Create a random 6-word password">Create words</button>
 <button type="button" id="pass-reveal" class="quiet-btn">Show</button>
+<button type="button" id="pass-clear" class="quiet-btn" hidden>Remove</button>
 </div>
 <div class="pass-meta">
 <span id="pass-entropy" class="caption" title="Slows down password guessing even on supercomputers. Maximum is best on desktop.">Slows down password guessing even on supercomputers.</span>
@@ -98,15 +99,16 @@
 </div>
 </div>
 <div class="rail-right">
-<button type="button" id="pass-toggle" class="rail-btn" aria-expanded="false" aria-controls="pass-row" data-brave-action="passphrase"><svg viewBox="0 0 16 16" width="12.5" height="12.5" aria-hidden="true"><circle cx="5.5" cy="8" r="2.7" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8.2 8h5.6m-2 0v2.1m-2-2.1v1.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg><span>Passphrase</span></button>
+<button type="button" id="pass-toggle" class="rail-btn" aria-expanded="false" aria-controls="pass-row" data-brave-action="passphrase"><svg viewBox="0 0 16 16" width="12.5" height="12.5" aria-hidden="true"><circle cx="5.5" cy="8" r="2.7" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8.2 8h5.6m-2 0v2.1m-2-2.1v1.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg><span id="pass-lbl">Passphrase</span></button>
 <button type="button" id="adv-toggle" class="rail-btn" aria-expanded="false" aria-controls="adv-row"><svg viewBox="0 0 16 16" width="12.5" height="12.5" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="5.5" cy="4.5" r="1.4" fill="currentColor"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><circle cx="7" cy="11.5" r="1.4" fill="currentColor"/></svg><span>More</span></button>
 </div>
 </div>
+<div class="decision-bar"><p id="send-decision" class="decision-note" aria-live="polite">Anyone with the full link can open it. One download attempt. Keep your original.</p><span class="decision-links"><button type="button" id="pass-rm-inline" class="link-btn" hidden>Remove password</button><button type="button" id="send-to-addr-btn" class="link-btn">Send to an address</button></span></div>
 <div class="action-row">
 <button type="button" id="seal-btn" class="btn-primary" data-brave-action="seal"><span id="seal-btn-label">Seal &amp; copy link</span><kbd class="kbd-hint mono" aria-hidden="true">⌘↵</kbd></button>
 <button type="button" id="offline-seal-btn" class="btn-outline btn-offline" title="Save offline .html" aria-label="Save offline .html" data-brave-action="seal-offline"><svg viewBox="0 0 16 16" width="13.5" height="13.5" aria-hidden="true"><path d="M8 2.5v7.6m0 0-3-3m3 3 3-3M3 13h10" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Save offline</span></button>
 </div>
-<button type="button" id="spec-seam" class="plate-seam" data-room-tab="verify"><span>Maximum privacy · Zero accounts</span><span class="seam-link">Verify math →</span></button>
+<button type="button" id="spec-seam" class="plate-seam" data-room-tab="verify"><span id="seam-dest">Encrypted in browser · Hosted (1 open)</span><span class="seam-link">Verify math →</span></button>
 </div>
 <p id="send-error" class="alert-err" role="alert" hidden></p>
 <div id="fallback-box" role="status" class="alert-soft" hidden><span id="fallback-msg"></span><button type="button" id="fallback-btn" class="btn-outline btn-sm">Save offline</button></div>
@@ -124,6 +126,6 @@
 </div>
 <dialog id="wire-proof-dialog" class="modal" aria-labelledby="wire-proof-title"><div class="modal-head"><h2 id="wire-proof-title" class="modal-title">Wire proof &amp; entropy</h2><button type="button" id="wire-proof-close" class="icon-btn" aria-label="Close">×</button></div><div id="wire-proof-body" class="modal-body"></div></dialog>
 <dialog id="qr-dialog" class="modal modal-qr" aria-label="Enlarged QR"><div class="modal-head"><span id="qr-dialog-code" class="caption mono">Scan with phone</span><button type="button" id="qr-dialog-close" class="icon-btn" aria-label="Close">×</button></div><div class="modal-body"><div id="qr-dialog-svg" class="qr-dialog-svg"></div></div></dialog>
-<script type="module" src="/app.js" integrity="sha256-HGA0Q5NxdraX1v5FECvPRLNpgZfIC2sU5czqbdqmBFY="></script>
+<script type="module" src="/app.js" integrity="sha256-HOy78L+d1jNrmDLDaZB4waOmF71FtdDjdGugiO+yZJA="></script>
 </body>
 </html>

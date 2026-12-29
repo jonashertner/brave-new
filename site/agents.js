@@ -100,10 +100,13 @@ async function sha256Hex(bytes) {
   return bytesToHex(d);
 }
 
-export async function verifyLiveIntegrity(fetchImpl = fetch, onProgress = null) {
+export async function verifyLiveIntegrity(fetchImpl = fetch, onProgress = null, { fresh = false } = {}) {
   const t0 = performance.now();
-  const manRes = await fetchImpl("/.well-known/integrity.json", { cache: "no-store" });
-  if (!manRes.ok) throw new Error(`Could not fetch integrity manifest (${manRes.status})`);
+  const reqOpts = fresh
+    ? { cache: "no-store", headers: { "X-Brave-Fresh": "1" } }
+    : { cache: "no-store" };
+  const manRes = await fetchImpl("/.well-known/integrity.json", reqOpts);
+  if (!manRes.ok) throw new Error(`Could not fetch integrity manifest (HTTP ${manRes.status})`);
   const manifest = await manRes.json();
   const files = manifest?.files || {};
   const manifestKeys = Object.keys(files);
@@ -115,20 +118,63 @@ export async function verifyLiveIntegrity(fetchImpl = fetch, onProgress = null) 
   for (let i = 0; i < targets.length; i++) {
     const p = targets[i];
     const exp = files[p];
-    const r = await fetchImpl(p, { cache: "no-store" });
+    let r;
+    try {
+      r = await fetchImpl(p, reqOpts);
+    } catch (netErr) {
+      mismatches.push({
+        path: p,
+        kind: "network_error",
+        reason: netErr?.message || "Network fetch failed",
+        expectedBytes: exp.bytes,
+        expectedSha256: exp.sha256,
+        cacheSource: "unavailable",
+      });
+      results.push({ path: p, ok: false, bytes: 0, sha256: "", cacheSource: "unavailable" });
+      onProgress?.(i, false, targets.length);
+      continue;
+    }
+    const cfCache = r.headers?.get?.("cf-cache-status") || "";
+    const age = r.headers?.get?.("age") || "";
+    const cacheSource = cfCache ? `network (cf-cache: ${cfCache}${age ? `, age ${age}s` : ""})` : "network (cache: no-store)";
     if (!r.ok) {
-      mismatches.push({ path: p, reason: `HTTP ${r.status}` });
-      results.push({ path: p, ok: false, bytes: 0, sha256: "" });
+      mismatches.push({
+        path: p,
+        kind: "http_error",
+        status: r.status,
+        reason: `HTTP ${r.status}`,
+        expectedBytes: exp.bytes,
+        expectedSha256: exp.sha256,
+        cacheSource,
+      });
+      results.push({ path: p, ok: false, bytes: 0, sha256: "", cacheSource });
       onProgress?.(i, false, targets.length);
       continue;
     }
     const buf = new Uint8Array(await r.arrayBuffer());
     const actualSha = await sha256Hex(buf);
-    const match = actualSha === exp.sha256 && buf.byteLength === exp.bytes;
+    const lenMatch = buf.byteLength === exp.bytes;
+    const shaMatch = actualSha === exp.sha256;
+    const match = lenMatch && shaMatch;
     if (!match) {
-      mismatches.push({ path: p, reason: "SHA-256 mismatch", expected: exp.sha256, actual: actualSha });
+      const kind = !lenMatch ? "length_mismatch" : "hash_mismatch";
+      const reason = !lenMatch
+        ? `Byte length mismatch (expected ${exp.bytes} B, observed ${buf.byteLength} B; expected ${exp.sha256.slice(0, 12)}, observed ${actualSha.slice(0, 12)})`
+        : `SHA-256 mismatch (same ${buf.byteLength} B; expected ${exp.sha256.slice(0, 12)}, observed ${actualSha.slice(0, 12)})`;
+      mismatches.push({
+        path: p,
+        kind,
+        reason,
+        expected: exp.sha256,
+        actual: actualSha,
+        expectedSha256: exp.sha256,
+        actualSha256: actualSha,
+        expectedBytes: exp.bytes,
+        actualBytes: buf.byteLength,
+        cacheSource,
+      });
     }
-    results.push({ path: p, ok: match, bytes: buf.byteLength, sha256: actualSha });
+    results.push({ path: p, ok: match, bytes: buf.byteLength, sha256: actualSha, cacheSource });
     onProgress?.(i, match, targets.length);
   }
   const canonical = ["brave.new/release-root/v1"];
@@ -403,43 +449,69 @@ export async function runLiveSelfTest() {
   return { ok: true, totalMs: Math.round(performance.now() - t0), checks };
 }
 
-export async function runFullVerificationInto(btn, tbl, sum, ticks = null, onRoot = null) {
+export async function runFullVerificationInto(btn, tbl, sum, ticks = null, onRoot = null, ui = null) {
   const prevLabel = btn.textContent;
   btn.disabled = true;
   btn.textContent = "Verifying...";
   tbl.hidden = false;
   tbl.textContent = "";
   sum.hidden = true;
+  if (ui?.fileErrBox) { ui.fileErrBox.hidden = true; ui.fileErrBox.textContent = ""; }
   if (ticks) ticks.forEach((t) => { t.className = "tick"; });
   try {
     let integ = null;
     try {
       integ = await verifyLiveIntegrity(fetch, (idx, ok) => {
         if (ticks && ticks[idx]) ticks[idx].classList.add(ok ? "is-ok" : "is-fail");
-      });
+      }, { fresh: Boolean(ui?.fresh) });
       if (integ.ok) onRoot?.(integ.releaseHash);
+      else onRoot?.(null);
+      if (ui?.filesStatus) {
+        ui.filesStatus.className = integ.ok ? "st-pass" : "st-fail";
+        ui.filesStatus.textContent = integ.ok
+          ? `PASS (${integ.matched}/${integ.checked} match manifest · ${integ.releaseSeal})`
+          : `FAIL (${integ.mismatches.length} mismatch${integ.mismatches.length > 1 ? "es" : ""} out of ${integ.checked})`;
+      }
+      if (!integ.ok && ui?.fileErrBox) {
+        const lines = integ.mismatches.map((m) => `${m.path}: ${m.reason} [${m.cacheSource || "network"}]`);
+        ui.fileErrBox.textContent = `File verification failed (new hashes are NOT accepted automatically). ${lines.join(" | ")}`;
+        ui.fileErrBox.hidden = false;
+      }
+      if (!integ.ok && ui?.dnsStatus) {
+        ui.dnsStatus.className = "st-fail";
+        ui.dnsStatus.textContent = "BLOCKED (resolve file consistency failure first)";
+      }
       tbl.append(
         el("tr", {},
           el("td", { class: integ.ok ? "st-pass" : "st-fail", text: integ.ok ? "PASS" : "FAIL" }),
           el("td", {
             text: integ.ok
               ? `SHA-256 file manifest (${integ.matched}/${integ.checked} files match · ${integ.releaseSeal})`
-              : `File hash mismatch (${integ.mismatches.map((m) => m.path).join(", ")})`,
+              : `File check failed: ${integ.mismatches.map((m) => `${m.path} (${m.kind || m.reason})`).join(", ")}`,
           }),
           el("td", { class: "st-ms", text: `${integ.ms} ms` })
         )
       );
     } catch (ie) {
+      onRoot?.(null);
+      if (ui?.filesStatus) {
+        ui.filesStatus.className = "st-note";
+        ui.filesStatus.textContent = `UNCHECKED (${ie.message || "offline"})`;
+      }
       tbl.append(
         el("tr", {},
           el("td", { class: "st-note", text: "NOTE" }),
-          el("td", { text: `Manifest check skipped (${ie.message || "offline"})` }),
+          el("td", { text: `Manifest check could not run (${ie.message || "offline"})` }),
           el("td", { class: "st-ms", text: "" })
         )
       );
     }
 
     const res = await runLiveSelfTest();
+    if (ui?.cryptoStatus) {
+      ui.cryptoStatus.className = res.ok ? "st-pass" : "st-fail";
+      ui.cryptoStatus.textContent = `PASS (${res.checks.length}/${res.checks.length} local checks in ${res.totalMs} ms)`;
+    }
     for (const c of res.checks) {
       tbl.append(
         el("tr", {},
@@ -450,14 +522,23 @@ export async function runFullVerificationInto(btn, tbl, sum, ticks = null, onRoo
       );
     }
     const checkedAt = new Date().toLocaleTimeString();
-    const filePart = integ?.ok
-      ? `Files: ${integ.matched}/${integ.checked} match manifest (root ${integ.releaseHash.slice(0, 16)}).`
-      : "Files: verification incomplete.";
-    const cryptoPart = `Built-in crypto: ${res.checks.length}/${res.checks.length} passed locally (${res.totalMs} ms).`;
-    sum.textContent = `${filePart} ${cryptoPart} Checked ${checkedAt}. Run Cross-check via DNSSEC for external DNS confirmation.`;
+    if (integ?.ok) {
+      sum.className = "honest-note";
+      sum.textContent = `Files: ${integ.matched}/${integ.checked} match manifest (root ${integ.releaseHash.slice(0, 16)}). Local crypto: ${res.checks.length}/${res.checks.length} passed (${res.totalMs} ms). Checked ${checkedAt}. Run Cross-check via DNSSEC for outside authentication.`;
+    } else if (integ && !integ.ok) {
+      sum.className = "alert-err";
+      sum.textContent = `Files: ${integ.matched}/${integ.checked} matched; ${integ.mismatches.length} failed. Local crypto: ${res.checks.length}/${res.checks.length} passed (${res.totalMs} ms). Outside DNS comparison is blocked until the file mismatch is resolved.`;
+    } else {
+      sum.className = "honest-note";
+      sum.textContent = `Files: not checked (offline or manifest unreachable). Local crypto: ${res.checks.length}/${res.checks.length} passed (${res.totalMs} ms). Checked ${checkedAt}.`;
+    }
     sum.hidden = false;
-    return integ?.releaseHash || null;
+    return integ?.ok ? integ.releaseHash : null;
   } catch (e) {
+    if (ui?.cryptoStatus) {
+      ui.cryptoStatus.className = "st-fail";
+      ui.cryptoStatus.textContent = `FAIL (${e.message})`;
+    }
     tbl.append(el("tr", {}, el("td", { class: "st-fail", text: "FAIL" }), el("td", { text: e.message }), el("td", { class: "st-ms", text: "" })));
     return null;
   } finally {
@@ -470,7 +551,9 @@ export async function runSelfTestInto(btn, tbl, sum) {
   return runFullVerificationInto(btn, tbl, sum);
 }
 
-export function registerWebMcp({ $, st, noteEl, resetToSend, setMode, checkCap, handleSeal }) {
+const fileByteLen = (f) => (typeof f?.size === "number" ? f.size : (f?.bytes instanceof Uint8Array ? f.bytes.byteLength : 0));
+
+export function registerWebMcp({ $, st, noteEl, resetToSend, disposeAll, setMode, checkCap, handleSeal }) {
   const mc = navigator.modelContext;
   if (!mc || typeof mc.registerTool !== "function") return;
   const mp = { mode: { type: "string", enum: ["burn", "1h", "24h", "7d", "offline"] } };
@@ -480,12 +563,45 @@ export function registerWebMcp({ $, st, noteEl, resetToSend, setMode, checkCap, 
           $("seal-btn").disabled || !$("sealed-state").hidden || st.signEnabled || st.p2p) {
         throw new Error("Finish the current task before sealing a new note.");
       }
-      if (mode && !mp.mode.enum.includes(mode)) throw new Error("Unknown retention mode.");
-      resetToSend(); if (mode) setMode(mode); noteEl.value = String(text || ""); if (passphrase) { $("pass-row").hidden = false; $("pass-input").value = String(passphrase); } checkCap(); return await handleSeal(); }],
-    ["brave_set_mode", "Switch retention mode.", { type: "object", properties: mp, required: ["mode"] }, async ({ mode }) => { setMode(mode); return { mode: st.mode }; }],
-    ["brave_inspect_wire", "Return live wire telemetry.", { type: "object", properties: {} }, async () => { const n = ENC.encode(noteEl.value).byteLength + st.files.reduce((a, f) => a + f.bytes.byteLength, 0); return { mode: st.mode, hiddenSize: formatBytes(padmeLength(n || 1)), suite: `XChaCha20 + AES-256-GCM · SHA-512^SHA3-512 · CMT-4${$("pass-input").value ? ` · ARGON2ID ${st.kdfProfile === 2 ? "256" : "64"} MiB` : ""}`, lastSealed: st.last ? { sealCode: formatSealCode(st.last.ciphertextSha256), ciphertextSha256: st.last.ciphertextSha256, bytes: st.last.ciphertext.byteLength } : null }; }],
+      const targetMode = mode !== undefined && mode !== null ? mode : st.mode;
+      if (!mp.mode.enum.includes(targetMode)) throw new Error("Unknown retention mode.");
+      resetToSend({ keepMode: true });
+      setMode(targetMode);
+      noteEl.value = String(text || "");
+      if (passphrase) {
+        $("pass-row").hidden = false;
+        $("pass-input").value = String(passphrase);
+      }
+      checkCap();
+      const res = await handleSeal(targetMode);
+      return res ?? { ok: false, error: $("send-error")?.textContent || "Sealing did not complete.", mode: targetMode };
+    }],
+    ["brave_set_mode", "Switch retention mode.", { type: "object", properties: mp, required: ["mode"] }, async ({ mode }) => {
+      if (!mp.mode.enum.includes(mode)) throw new Error("Unknown retention mode.");
+      setMode(mode);
+      return { mode: st.mode };
+    }],
+    ["brave_inspect_wire", "Return live wire telemetry.", { type: "object", properties: {} }, async () => {
+      const n = ENC.encode(noteEl.value).byteLength + st.files.reduce((a, f) => a + fileByteLen(f), 0);
+      return {
+        mode: st.mode,
+        hiddenSize: formatBytes(padmeLength(n || 1)),
+        suite: `XChaCha20 + AES-256-GCM · SHA-512^SHA3-512 · CMT-4${$("pass-input").value ? ` · ARGON2ID ${st.kdfProfile === 2 ? "256" : "64"} MiB` : ""}`,
+        lastSealed: st.last?.ciphertext instanceof Uint8Array
+          ? { sealCode: formatSealCode(st.last.ciphertextSha256), ciphertextSha256: st.last.ciphertextSha256, bytes: st.last.ciphertext.byteLength }
+          : null,
+      };
+    }],
     ["brave_run_selftest", "Run live 10-check WebCrypto + WASM + 5-Family PQ + SLH-DSA self-test.", { type: "object", properties: {} }, async () => runLiveSelfTest()],
-    ["brave_wipe", "Zero in-memory secret buffers and reset.", { type: "object", properties: {} }, async () => { resetToSend(); return { wiped: true }; }],
+    ["brave_wipe", "Clear in-tab private UI state, cancel in-flight requests, and zero accessible buffers.", { type: "object", properties: {} }, async () => {
+      if (typeof disposeAll === "function") disposeAll();
+      else resetToSend();
+      return {
+        wiped: true,
+        cleared: ["sendDraft", "sendFiles", "sealedReceipt", "openView", "receiveView", "signingIdentity", "dialogs", "inFlightRequests"],
+        notGuaranteed: "Browser JavaScript cannot guarantee physical RAM erasure, system clipboard clearing, or deletion of already-uploaded remote drops.",
+      };
+    }],
   ];
   for (const [name, description, inputSchema, execute] of defs) {
     try { mc.registerTool({ name, description, inputSchema, execute }); } catch {}
@@ -504,16 +620,32 @@ export async function mountAgentsConsole(mount) {
     tickStrip.append(t);
   }
 
+  const filesStatus = el("dd", { class: "st-note", text: "Not checked yet" });
+  const cryptoStatus = el("dd", { class: "st-note", text: "Not run yet" });
+  const dnsStatus = el("dd", { class: "st-note", text: "Not checked yet" });
+  const statusCard = el("dl", { class: "kv verify-status-grid" },
+    el("dt", { text: "1. File consistency" }), filesStatus,
+    el("dt", { text: "2. Local crypto tests" }), cryptoStatus,
+    el("dt", { text: "3. Outside authentication" }), dnsStatus
+  );
+
+  const fileErrBox = el("p", { class: "alert-err", role: "alert", hidden: true });
   const stTable = el("table", { class: "st-table", hidden: true });
   const stSummary = el("p", { class: "honest-note", role: "status", hidden: true });
   const dnsNote = el("p", { class: "honest-note", role: "status", hidden: true });
+  const detailsBox = el("details", { class: "quiet-details" },
+    el("summary", { text: "Algorithm & timing details" }),
+    stTable
+  );
+
+  const uiHooks = { filesStatus, cryptoStatus, dnsStatus, fileErrBox, fresh: true };
 
   const stBtn = el("button", {
     type: "button",
     class: "btn-primary btn-sm",
     text: "Verify files & crypto",
     "data-brave-action": "run-selftest",
-    onclick: () => runFullVerificationInto(stBtn, stTable, stSummary, ticks),
+    onclick: () => runFullVerificationInto(stBtn, stTable, stSummary, ticks, null, uiHooks),
   });
 
   const dnsBtn = el("button", {
@@ -525,11 +657,31 @@ export async function mountAgentsConsole(mount) {
       dnsBtn.disabled = true;
       dnsBtn.textContent = "Querying DoH...";
       dnsNote.hidden = true;
+      fileErrBox.hidden = true;
       try {
-        const current = await verifyLiveIntegrity(fetch);
-        if (!current.ok) throw new Error("File verification failed. Resolve the file mismatch before comparing DNS records.");
+        const current = await verifyLiveIntegrity(fetch, (idx, ok) => {
+          if (ticks[idx]) { ticks[idx].className = "tick"; ticks[idx].classList.add(ok ? "is-ok" : "is-fail"); }
+        }, { fresh: true });
+        if (!current.ok) {
+          filesStatus.className = "st-fail";
+          filesStatus.textContent = `FAIL (${current.mismatches.length} mismatch${current.mismatches.length > 1 ? "es" : ""})`;
+          dnsStatus.className = "st-fail";
+          dnsStatus.textContent = "BLOCKED (file consistency failed)";
+          const lines = current.mismatches.map((m) => `${m.path}: ${m.reason} [${m.cacheSource || "network"}]`);
+          fileErrBox.textContent = `File verification failed before DNS check (new hashes are NOT accepted automatically). ${lines.join(" | ")}`;
+          fileErrBox.hidden = false;
+          throw new Error("File verification failed. Resolve the file mismatch before comparing DNS records.");
+        }
+        filesStatus.className = "st-pass";
+        filesStatus.textContent = `PASS (${current.matched}/${current.checked} match manifest · ${current.releaseSeal})`;
         const res = await verifyDnssecOutOfBand(current.releaseHash, fetch);
         const checkedAt = new Date().toLocaleTimeString();
+        dnsStatus.className = res.state === "verified" ? "st-pass" : res.state === "mismatch" ? "st-fail" : "st-note";
+        dnsStatus.textContent = res.state === "verified"
+          ? `VERIFIED (AD=true · ${res.ms} ms)`
+          : res.state === "mismatch"
+          ? `MISMATCH (${res.ms} ms)`
+          : `${res.state.toUpperCase()} (${res.ms} ms)`;
         dnsNote.className = res.state === "mismatch" ? "alert-err" : res.state === "verified" ? "note-callout" : "honest-note";
         dnsNote.textContent = `[EXTERNAL DNS: ${res.state.toUpperCase()} · ${res.ms} ms · ${checkedAt}] ${res.message}`;
         dnsNote.hidden = false;
@@ -553,13 +705,15 @@ export async function mountAgentsConsole(mount) {
   mount.append(
     el("div", { class: "purpose" },
       el("h1", { class: "purpose-title", text: "Verify live code & math" }),
-      el("p", { class: "purpose-sub", text: `Hash all ${LIVE_VERIFY_FILES.length} shipped files against /.well-known/integrity.json, execute 10 live crypto checks (WASM + 5-Family PQ + SLH-DSA), and cross-check _release.brave.new via Cloudflare + Google DoH DNSSEC.` })
+      el("p", { class: "purpose-sub", text: `Run three independent checks: fresh network SHA-256 verification of all ${LIVE_VERIFY_FILES.length} files (bypassing app caches), 10 local cryptographic tests, and outside DNSSEC lookup of _release.brave.new.` })
     ),
+    statusCard,
     tickStrip,
     el("div", { class: "verify-btns" }, stBtn, dnsBtn),
+    fileErrBox,
     dnsNote,
-    stTable,
     stSummary,
+    detailsBox,
     el("div", { class: "endpoint-grid" },
       el("a", { href: "/spec/bne2", class: "endpoint-pill", text: "/spec/bne2" }),
       el("a", { href: "/spec/pivault2", class: "endpoint-pill", text: "/spec/pivault2" }),

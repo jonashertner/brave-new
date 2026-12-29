@@ -89,7 +89,7 @@ export function buildLlmsTxt(origin: string): string {
 - Zero accounts, zero cookies, zero tracking, zero external dependencies.
 - Symmetric links put the 256-bit key strictly in the URL \`#fragment\` (\`#k.<b64url>\` or \`#p.<b64url>\`).
 - \`GET /s/<id>\`, \`HEAD /s/<id>\`, and \`GET /api/v1/blobs/<id>/meta\` NEVER burn an envelope.
-- \`POST /api/v1/blobs/<id>/claim\` acquires stored ciphertext before committing the atomic Durable Object claim, so a temporary storage read error (\`503\`) spends no downloads; a connection failure after commit can still spend a 1-read download (non-burn drops cap at \`maxDownloads = 50\`, plus an 8-day R2 lifecycle safety net).
+- \`POST /api/v1/blobs/<id>/claim\` acquires stored ciphertext before committing the atomic Durable Object claim. A \`503\` with \`X-Brave-Claim-Outcome: not-claimed\` failed before commitment and spent no downloads; a \`503\` with \`X-Brave-Claim-Outcome: uncertain\` or a missing header means commitment status is unknown, so inspect \`GET /api/v1/blobs/<id>/meta\` before retrying. After a one-read claim succeeds, download eligibility ends immediately while R2 object deletion completes asynchronously with Durable Object alarm retry (non-burn drops cap at \`maxDownloads = 50\`, plus an 8-day R2 lifecycle safety net).
 - \`POST /api/v1/blobs\` verifies public \`BNE2\` (v2.0 Flag \`0x08\` dual-cipher + Argon2id / legacy PBKDF2) / \`PIVAULT2\` / \`PIVAULT1\` framing headers (rejecting raw unencrypted hosting) and returns a creator-held \`deleteToken\` for instant retraction via \`DELETE /api/v1/blobs/<id>\`.
 - Atomic per-IP SQLite quotas (\`VaultQuotaDO\`): 12 drops / 10 min burst, 40 drops / hour, 200 MiB / hour, 10 pubkeys / hour, 120 read/MCP requests / minute, reporting \`X-RateLimit-Limit\`, \`X-RateLimit-Remaining\`, \`X-RateLimit-Reset\`. Hosted drops accept up to 50 MB plaintext (60 MiB wire cap); larger files stream directly device-to-device after encrypted server connection signaling.
 - \`ciphertextSha256\` is returned by \`/meta\` so sender and recipient can match \`SEAL #XXXX·XXXX\` before breaking the seal.
@@ -108,8 +108,8 @@ Deterministic CLI exit codes: \`0\` ok, \`2\` invalid input/usage, \`3\` not fou
 # Seal locally (reads stdin or --file; returns 1-read URL + deleteToken + seal code + terminal QR)
 printf 'API_KEY=sk_live_example' | node brave-cli.mjs seal --burn --server ${origin} --json
 
-# Claim and decrypt locally (verifies CMT-4 commitment + every 64 KiB chunk AAD)
-node brave-cli.mjs open "${origin}/s/<id>#k.<key>" --json
+# Claim and decrypt locally (pass --out ./files when attachments may be present)
+node brave-cli.mjs open "${origin}/s/<id>#k.<key>" --out ./files --json
 
 # Retract a drop immediately before it is read using the creator deleteToken
 node brave-cli.mjs burn "${origin}/s/<id>" --token "<deleteToken>" --json
@@ -128,8 +128,8 @@ node brave-cli.mjs receive-init --out agent.sec --publish --server ${origin} --j
 # Sender fetches & validates /to/<pubId> (atomically claiming a signed one-time PQ prekey when available), encrypts locally, uploads opaque ciphertext
 node brave-cli.mjs receive-send "${origin}/to/<pubId>" --note "handoff" --sign-pq --upload --server ${origin} --json
 
-# Recipient claims /s/<blobId>#pq and decrypts strictly locally with agent.sec or paper seed (optional --expect-signer)
-node brave-cli.mjs receive-open "${origin}/s/<blobId>#pq" --key agent.sec --json
+# Recipient claims /s/<blobId>#pq and decrypts strictly locally with agent.sec or paper seed (pass --out ./received for files; optional --expect-signer)
+node brave-cli.mjs receive-open "${origin}/s/<blobId>#pq" --key agent.sec --out ./received --json
 
 # Split and combine a 256-bit unlock key or text via GF(256) Shamir secret sharing (k-of-n) or pure 2-of-2 OTP (--kind text|code)
 node brave-cli.mjs split "<key>" --k 2 --n 3 --kind code --json
@@ -189,10 +189,10 @@ description: Zero-knowledge encrypted handoff of secrets, credentials, and files
 Use this skill whenever a human needs to hand you a secret (API key, token, private key, file) without pasting it into chat logs, or when you need to deliver a secret to a human or another agent with zero server knowledge.
 
 ## Security Rules (Non-Negotiable)
-1. NEVER send plaintext secrets or decryption keys to \`POST ${origin}/mcp\` or any remote API field.
+1. NEVER send plaintext secrets, decryption keys, full \`/s/<id>#...\` share URLs, or \`#fragment\` values to \`POST ${origin}/mcp\` or any remote API field. Extract opaque IDs locally before calling remote metadata tools.
 2. ALWAYS perform encryption and decryption locally via \`node brave-cli.mjs\` (CLI or local stdio MCP).
 3. NEVER log or echo decrypted secrets into persistent transcripts when writing directly to a file or env target is possible.
-4. Before breaking a 1-read seal, inspect it non-destructively via \`GET /api/v1/blobs/<id>/meta\` (or remote MCP \`check_envelope\`) and confirm \`ciphertextSha256\` / \`SEAL #XXXX·XXXX\` when out-of-band verification is requested.
+4. Before breaking a 1-read seal, inspect it non-destructively via \`GET /api/v1/blobs/<id>/meta\` (or remote MCP \`check_envelope\` with the opaque ID only) and confirm \`ciphertextSha256\` / \`SEAL #XXXX·XXXX\` when out-of-band verification is requested.
 
 ## Bootstrap (Zero Dependencies, Pure Node.js Stdlib)
 \`\`\`sh
@@ -259,7 +259,7 @@ node brave-cli.mjs open "<url>" --out ./secrets --json
 # Create a 5-Family PQ receiving link and send to it
 node brave-cli.mjs receive-init --out agent.sec --publish --server ${origin} --json
 node brave-cli.mjs receive-send "${origin}/to/<id>" --file ./report.pdf --sign-pq --server ${origin} --json
-node brave-cli.mjs receive-open "${origin}/s/<blobId>#pq" --key agent.sec --json
+node brave-cli.mjs receive-open "${origin}/s/<blobId>#pq" --key agent.sec --out ./received --json
 
 # Retract a drop immediately using creator deleteToken
 node brave-cli.mjs burn "<url-or-id>" --token "<deleteToken>" --json
@@ -338,7 +338,7 @@ export function buildCapabilityCard(origin: string): Record<string, unknown> {
         magic: "PIVAULT2",
         legacyMagic: "PIVAULT1",
         pubkeyMagic: "PIVPUB02 / PIVPUB01",
-        pubkeyBytes: 35613,
+        pubkeyBytes: [35613, 14007],
         suites: [
           "0x0209 / 0x020A (PIVAULT2 5-Family Sovereign: X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344-SHAKE + SHA-512^SHA3-512 dual-hash combiner + optional PSK-Argon2id)",
           "0x0207 / 0x0208 (PIVAULT2 4-Family BSI-384+: X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + CMT-4 + blinded rtag)",
@@ -661,15 +661,16 @@ export function buildOpenApiSpec(origin: string): Record<string, unknown> {
       "/api/v1/blobs/{id}/claim": {
         post: {
           operationId: "claimBlob",
-          summary: "Acquire stored ciphertext and atomically claim it (temporary 503 storage failure spends no downloads)",
+          summary: "Acquire stored ciphertext and atomically claim it (inspect X-Brave-Claim-Outcome and /meta before retrying on 503)",
           parameters: [
             { name: "id", in: "path", required: true, schema: { type: "string", pattern: "^[A-Za-z0-9_-]{12,64}$" } },
           ],
           responses: {
             "200": {
-              description: "Opaque ciphertext bytes",
+              description: "Opaque ciphertext bytes. When X-Brave-Burned is true, download eligibility has ended and stored R2 bytes are deleted asynchronously with Durable Object alarm retry.",
               headers: {
                 "X-Brave-Burned": { schema: { type: "string", enum: ["true", "false"] } },
+                "X-Brave-Claim-Outcome": { schema: { type: "string", enum: ["claimed"] } },
                 "X-Brave-Expires-At": { schema: { type: "string", format: "date-time" } },
                 "X-Brave-Ciphertext-Sha256": { schema: { type: "string" } },
               },
@@ -680,7 +681,12 @@ export function buildOpenApiSpec(origin: string): Record<string, unknown> {
               },
             },
             "404": { description: "Already burned, expired, or not found" },
-            "503": { description: "Temporary storage outage (no download spent; safe to retry)" },
+            "503": {
+              description: "Temporary failure. X-Brave-Claim-Outcome: not-claimed means failure occurred before commitment and no download was spent; uncertain (or an absent header after a proxy/network interruption) means commitment status is unknown and callers must check GET /api/v1/blobs/{id}/meta before retrying.",
+              headers: {
+                "X-Brave-Claim-Outcome": { schema: { type: "string", enum: ["not-claimed", "uncertain"] } },
+              },
+            },
           },
         },
       },
@@ -869,13 +875,14 @@ const REMOTE_MCP_TOOLS = [
   {
     name: "check_envelope",
     description:
-      "Non-destructively inspect an envelope's metadata (/meta): existence, byte size, burn policy, expiry, ciphertext SHA-256, and geometric seal code (SEAL #XXXX·XXXX). Never burns the envelope and never accepts keys.",
+      "Non-destructively inspect an envelope's metadata (/meta) using ONLY its opaque envelope ID: existence, byte size, burn policy, expiry, ciphertext SHA-256, and geometric seal code (SEAL #XXXX·XXXX). Never burns the envelope. NEVER pass a full URL or #fragment unlock key to this remote tool; extract the opaque ID locally first.",
     inputSchema: {
       type: "object",
       properties: {
         id: {
           type: "string",
-          description: "Envelope ID (12-64 base64url chars) or full /s/<id> URL (fragment ignored).",
+          pattern: "^[A-Za-z0-9_-]{12,64}$",
+          description: "Opaque envelope ID ONLY (12-64 base64url characters, extracted locally from /s/<id>). Full URLs, paths, query strings, and #fragment keys are rejected.",
         },
       },
       required: ["id"],
@@ -885,13 +892,14 @@ const REMOTE_MCP_TOOLS = [
   {
     name: "get_recipient_pubkey",
     description:
-      "Fetch a validated 14,007-byte PIVPUB01 post-quantum recipient public key (/to/<id>) for local X25519 + ML-KEM-1024 + pi-HQC-256 encryption.",
+      "Fetch a validated PIVPUB02 (35,613-byte, 5-Family Sovereign default) or PIVPUB01 (14,007-byte, 3-Family) post-quantum recipient public key using ONLY its opaque ID.",
     inputSchema: {
       type: "object",
       properties: {
         id: {
           type: "string",
-          description: "Recipient public key ID or /to/<id> URL.",
+          pattern: "^[A-Za-z0-9_-]{12,64}$",
+          description: "Opaque recipient public key ID ONLY (12-64 base64url characters, extracted locally from /to/<id>). Full URLs are rejected.",
         },
       },
       required: ["id"],
@@ -910,7 +918,7 @@ const REMOTE_MCP_TOOLS = [
   {
     name: "get_agent_protocol",
     description:
-      "Return the exact BNE2/PIVAULT1 zero-knowledge wire specification, local brave-cli.mjs bootstrap, and agent skill instructions.",
+      "Return the exact BNE2/PIVAULT2 zero-knowledge wire specification, local brave-cli.mjs bootstrap, and agent skill instructions.",
     inputSchema: {
       type: "object",
       properties: {
@@ -925,17 +933,22 @@ const REMOTE_MCP_TOOLS = [
   },
 ];
 
-function extractIdFromInput(raw: unknown, prefix: "s" | "to"): string | null {
-  if (typeof raw !== "string") return null;
-  let s = raw.trim();
-  const hashIdx = s.indexOf("#");
-  if (hashIdx >= 0) s = s.slice(0, hashIdx);
-  const qIdx = s.indexOf("?");
-  if (qIdx >= 0) s = s.slice(0, qIdx);
-  const rx = new RegExp(`/${prefix}/([A-Za-z0-9_-]{12,64})/?$`);
-  const m = rx.exec(s);
-  if (m) return m[1]!;
-  return ID_RE.test(s) ? s : null;
+function validateRemoteOpaqueId(raw: unknown): { ok: true; id: string } | { ok: false; status: number; error: string } {
+  if (typeof raw !== "string") {
+    return { ok: false, status: 400, error: "Expected an opaque ID string (12-64 base64url characters)." };
+  }
+  const s = raw.trim();
+  if (s.includes("://") || s.includes("#") || s.includes("/") || s.includes("?")) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Full URLs, paths, query strings, and #fragment unlock keys must never be sent remotely. Extract only the opaque ID (12-64 base64url characters) locally first.",
+    };
+  }
+  if (!ID_RE.test(s)) {
+    return { ok: false, status: 400, error: "Invalid opaque ID (expected 12-64 base64url characters)." };
+  }
+  return { ok: true, id: s };
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -1065,10 +1078,11 @@ export async function handleRemoteMcpRpc(
     const args = (req.params.arguments ?? {}) as Record<string, unknown>;
 
     if (name === "check_envelope") {
-      const blobId = extractIdFromInput(args.id, "s");
-      if (!blobId) {
-        return rpcResult(id, toolPayload({ error: "Invalid envelope id or /s/<id> URL" }, true));
+      const parsedId = validateRemoteOpaqueId(args.id);
+      if (!parsedId.ok) {
+        return rpcError(id, -32602, parsedId.error, parsedId.status);
       }
+      const blobId = parsedId.id;
       const meta = await deps.checkEnvelope(blobId);
       if (!meta.exists) {
         return rpcResult(id, toolPayload({ exists: false, id: blobId, error: "Envelope not found, already burned, or expired" }, false));
@@ -1091,10 +1105,11 @@ export async function handleRemoteMcpRpc(
     }
 
     if (name === "get_recipient_pubkey") {
-      const pubId = extractIdFromInput(args.id, "to");
-      if (!pubId) {
-        return rpcResult(id, toolPayload({ error: "Invalid public key id or /to/<id> URL" }, true));
+      const parsedId = validateRemoteOpaqueId(args.id);
+      if (!parsedId.ok) {
+        return rpcError(id, -32602, parsedId.error, parsedId.status);
       }
+      const pubId = parsedId.id;
       const pk = await deps.getRecipientPubkey(pubId);
       if (!pk.exists || !pk.bytes) {
         return rpcResult(id, toolPayload({ exists: false, id: pubId, error: "Recipient public key not found or expired" }, true));

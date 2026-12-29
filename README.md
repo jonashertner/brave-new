@@ -1,8 +1,8 @@
 # brave.new
 
-**Private by math. Gone when read.**
+**Private by math. Send a private note or file.**
 
-Send a private note or file from your browser, terminal or AI agent. Your device encrypts the content before upload. A standard share link includes the key, so anyone who gets the full link may be able to read the message. A one-read link allows one successful server claim. Keep a copy until the recipient confirms delivery.
+Send a private note or file from your browser, terminal or AI agent. Your device encrypts the content before upload. A standard share link includes the unlock key, so anyone with the full link can open it unless you also set a password. A one-read link allows one download attempt on the server. Keep your original until the recipient confirms recovery.
 
 No accounts. No cookies. No trackers. No third-party code or fonts. MIT licensed.
 
@@ -61,7 +61,7 @@ Public-key math is harder to predict than symmetric math: a future quantum compu
 4. `pi-HQC-256` (constant-time code-based KEM)
 5. `FrodoKEM-1344-SHAKE` (unstructured, ring-free plain LWE)
 
-A recipient can register 32 signed one-time keys. Each hosted one-read send requests a fresh key. An empty pool permits fallback to the primary recipient key. Timed links and saved files use the primary key so they can be opened again. Back up the primary key and the separate one-time keys before sharing the receiving link. You can also require a shared password.
+A recipient can register 32 signed one-time keys. Each hosted one-read send requests a fresh key. An empty pool permits fallback to the primary recipient key. Timed links and saved files use the primary key so they can be opened again. Back up both the primary key (`.sec` or recovery sheet, `PIVPUB02` 35,613-byte default for 5-family Sovereign or `PIVPUB01` 14,007-byte for 3-family) and the separate one-time keys backup (`.json`) before sharing the receiving link. You can also require a shared password.
 
 ### 7. Signatures, split keys, large files, and 20-year offline boxes
 - **Sender signatures:** Toggling **Prove it came from me** signs the drop with hybrid `Ed25519 + NIST FIPS 205 SLH-DSA-SHAKE-256f` (hash-based signatures). Compare the signing key fingerprint through a separate trusted channel to establish who signed.
@@ -77,21 +77,20 @@ Be skeptical of any security tool that hides its limits. Here are ours, in plain
 
 - **Protected against:** Server compromise, database leaks, legal subpoenas, link-preview bots, mass harvest-now-decrypt-later collection, length guessing on short notes, single-cipher or single-hash breaks, structured-lattice breaks, and future quantum computers.
 - **Not protected against:** Malware or malicious extensions already running on your device, a recipient taking a screenshot, your IP address without Tor or a VPN, or a malicious live server swapping the JavaScript *unless* you verify the release out of band (DNSSEC/GitHub) or run offline via `brave-new-local.html` or `brave-cli.mjs`.
+- **Service metadata and retention:** When you use hosted delivery, the Cloudflare Worker sees request timing, opaque blob/pubkey/session IDs, ciphertext size, expiry policy, and hashed per-IP rate-limit counters. Hosted ciphertext expires on schedule (up to 7 days, with an 8-day R2 lifecycle safety net); after a one-read claim succeeds, download eligibility ends immediately while R2 object deletion completes asynchronously with Durable Object alarm retry. Worker error and cleanup logs redact dynamic IDs into route templates (`/:id`). Plaintext, filenames, and `#fragment` keys never leave your device.
 - **Direct device-to-device note:** Files over 50 MB (or drops where you opt into device-to-device mode) use WebRTC, which reveals your IP to the connected peer and STUN server. For Tor IP anonymity, use standard `/s/` links, offline `.html` files, or a self-hosted `.onion` service.
 
 ---
 
-## How brave.new Compares
+## Choosing a Delivery Mode
 
-| Capability | brave.new (`v1.0.0`, MIT) | Typical Peers (Apple / Proton / Wormhole / Bitwarden / PrivateBin) |
-| :- | :- | :- |
-| Zero-knowledge `#fragment` + dual cipher + Argon2id | On by default (`XChaCha20 + AES-256-GCM`, `SHA-512^SHA3-512`, WASM Argon2id) | Account-gated clouds or server-side password checks |
-| Key commitment (`CMT-4`) + size-hiding padding | On by default (343 B fixed short drop; `CMT-4` everywhere) | Non-committing AES-GCM or length / compression leakage |
-| 50 MB instant drops + direct P2P | 50 MB hosted; larger files stream directly via `BNE2-STREAM` + `CMT-4` after encrypted server signaling | Plaintext SDP/IP signaling or no committing stream layer |
-| One-read link | One server claim, same-tab password retry after download and sender retraction | Check when a download is consumed |
-| 5-family PQ receiving links + 32 one-time prekeys | On by default (`X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344`) | Classical single-family or absent |
-| Quantum-proof signatures & key splitting | Hybrid `Ed25519 + SLH-DSA-SHAKE-256f`, Shamir `k-of-n`, pure `2-of-2` OTP | Separate PGP or third-party tools required |
-| Formal proofs, KATs & live DNSSEC verification | 16 Lean 4 theorems (`0 sorry`), 29 KATs (incl. OpenSSL 4.1.0), Dual-DoH DNSSEC | Unverified live server JavaScript |
+| Mode | What leaves your device | Who can open it | Recovery & limits |
+| :- | :- | :- | :- |
+| **One-read link** (`/s/...`) | Encrypted ciphertext up to 50 MB (60 MiB wire) | Anyone with the full `#fragment` link (+ optional Argon2id password) | One server claim; same-tab password retry after download; creator `deleteToken` retraction; keep your original |
+| **Timed link** (`1h` / `24h` / `7d`) | Encrypted ciphertext up to 50 MB | Anyone with the full `#fragment` link (+ optional password) | Up to 50 downloads before expiry; creator can withdraw early |
+| **Offline `.html` file** | Nothing (zero network) | Anyone with the `.html` file and separate unlock code or password | Opens locally in any browser; confirm the file saved and keep the unlock code separate |
+| **Receiving link** (`/to/...`) | Encrypted `PIVAULT2` ciphertext (5-family PQ) | Only the recipient's private key (`.sec`, recovery sheet, or one-time `.json` backup) | One-read sends use one-time keys (device or `.json` backup); timed & `.pivault` files use permanent `.sec` / sheet |
+| **Direct transfer** (`/p/...`) | Encrypted WebRTC signaling only; file bytes stream peer-to-peer | Anyone with the `#p2p` link while sender tab stays open | Supports > 50 MB; WebRTC exposes peer IP to peer/STUN; sender signatures unavailable |
 
 ---
 
@@ -104,7 +103,9 @@ Never take our word for what the server is serving.
 2. Click **Verify files & crypto** to SHA-256 hash every shipped file live against `/.well-known/integrity.json` and run all 10 cryptographic self-tests locally.
 3. Click **Cross-check via DNSSEC** to query Cloudflare DoH and Google DoH in parallel for `_release.brave.new`, check DNSSEC `AD` flags, and compare against the live release root. The check requires one matching release record authenticated by each resolver. Matching hashes alone do not confirm DNSSEC.
 
-### From the terminal (out of band)
+### From the terminal (verify release before sending)
+Download and verify with an independently trusted verifier or pinned release manifest before running commands that handle secrets:
+
 ```sh
 curl -sO https://brave.new/brave-cli.mjs
 node brave-cli.mjs verify-release --dns --github jonashertner/brave-new --check-assets
@@ -143,7 +144,7 @@ curl -sO https://brave.new/brave-cli.mjs
 
 # Online 1-read burn link (with optional hybrid PQ signature + terminal QR)
 printf 'API_KEY=sk_live_example' | node brave-cli.mjs seal --burn --sign-pq --json
-node brave-cli.mjs open "https://brave.new/s/<id>#k.<key>" --expect-signer "<6 safety words>" --json
+node brave-cli.mjs open "https://brave.new/s/<id>#k.<key>" --expect-signer "<6 safety words>" --out ./files --json
 node brave-cli.mjs burn "https://brave.new/s/<id>" --token "<deleteToken>" --json
 
 # Zero-network offline 20-year .html vault (seal, inspect without unlocking, open)
@@ -154,7 +155,7 @@ node brave-cli.mjs open ./vault.html --secret "<unlock-code-or-pass>" --out-dir 
 # 5-Family Sovereign post-quantum receiving links (/to/<id>)
 node brave-cli.mjs receive-init --out agent.sec --publish --json
 node brave-cli.mjs receive-send "https://brave.new/to/<id>" --file ./report.pdf --sign-pq --json
-node brave-cli.mjs receive-open "https://brave.new/s/<blobId>#pq" --key agent.sec --json
+node brave-cli.mjs receive-open "https://brave.new/s/<blobId>#pq" --key agent.sec --out ./received --json
 
 # Split and recombine keys or text (GF(256) Shamir or pure 2-of-2 OTP; pass --kind text|code when length is 32 bytes)
 node brave-cli.mjs split "<key>" --k 2 --n 3 --kind code --json
@@ -200,9 +201,10 @@ command = "node"
 args = ["/path/to/brave-cli.mjs", "mcp", "--server", "https://brave.new"]
 ```
 
-**Local stdio MCP tools:**
-- **Online zero-knowledge tools:** `seal_secret`, `claim_secret`, `create_pq_identity`, `seal_to_recipient` (fetches `/to/<id>`, requests a one-time key for a hosted one-read link when available, encrypts locally with 5-Family Sovereign `PIVAULT2`), `open_pivault`, `inspect_envelope`.
-- **Strictly air-gapped zero-network offline tools:** `seal_offline_html`, `open_offline_html`, `pq_seal_offline`, `pq_open_offline`, `inspect_offline_file` (never touch the network; files encrypt and decrypt directly on disk so raw file bytes never enter LLM context).
+**Local stdio MCP tools (12 total):**
+- **Online & hybrid zero-knowledge tools (7):** `seal_secret`, `claim_secret` (pass `outDir` for attachments and `writeNoteToPath` whenever `noEcho: true` is set), `create_offline_envelope`, `create_pq_identity` (generates 35,613-byte `PIVPUB02` by default for 5-family Sovereign, or 14,007-byte `PIVPUB01` for 3-family), `seal_to_recipient` (fetches `/to/<id>`, requests a one-time key for a hosted one-read link when available, encrypts locally with 5-Family Sovereign `PIVAULT2`), `open_pivault`, `inspect_envelope` (extracts opaque ID locally before contacting `/meta`).
+- **Strictly air-gapped zero-network offline tools (5):** `seal_offline_html`, `open_offline_html`, `pq_seal_offline`, `pq_open_offline`, `inspect_offline_file` (never touch the network; files encrypt and decrypt directly on disk so raw file bytes never enter LLM context).
+- **Remote metadata-only MCP (`POST /mcp`, 4 tools):** `check_envelope` and `get_recipient_pubkey` accept ONLY opaque 12-64 character IDs (full URLs and `#fragment` keys are rejected with HTTP 400), alongside `get_integrity_manifest` and `get_agent_protocol`.
 
 ### 4. Installable PWA, Apple Shortcut & Tor `.onion`
 - **PWA (iOS / Android / Desktop):** Add [brave.new](https://brave.new/) to your Home Screen for Airplane Mode use and OS Share Sheet integration (100% local Service Worker handoff; nothing uploads until you click Seal).

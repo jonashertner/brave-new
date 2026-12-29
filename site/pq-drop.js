@@ -94,7 +94,18 @@ async function verifyPrekeySignature(signerPubHex, pubSha256, prekeyId, prekeyPu
   }
 }
 
+function isValidPrekeyEntry(entry) {
+  if (typeof entry === "string") {
+    try { return b64ToBytes(entry).byteLength >= 1000; } catch { return false; }
+  }
+  if (entry && typeof entry === "object" && typeof entry.seedB64 === "string") {
+    try { return b64ToBytes(entry.seedB64).byteLength === 32; } catch { return false; }
+  }
+  return false;
+}
+
 async function materializePrekeyEntry(entry) {
+  if (!isValidPrekeyEntry(entry)) return null;
   if (typeof entry === "string") return b64ToBytes(entry);
   if (entry && typeof entry === "object" && typeof entry.seedB64 === "string") {
     const seed = b64ToBytes(entry.seedB64);
@@ -293,9 +304,29 @@ async function generatePrekeyBatch(wasm, count, suiteBitmap, onTick) {
   return results;
 }
 
-export async function mountReceiveHub(mount, { focusOpen = false } = {}) {
+export async function mountReceiveHub(mount, { focusOpen = false, focusSend = false } = {}) {
   mount.className = "paper-card pad-card";
   mount.textContent = "";
+
+  let activeSecBytes = null;
+  let activePrekeyJson = null;
+  let activePaperKey = "";
+  let backupDonePrimary = false;
+  let backupDonePrekeys = false;
+  let hasActiveSetup = false;
+
+  const clearCreatedSetup = () => {
+    activeSecBytes?.fill(0);
+    activeSecBytes = null;
+    activePrekeyJson = null;
+    activePaperKey = "";
+    backupDonePrimary = false;
+    backupDonePrekeys = false;
+    hasActiveSetup = false;
+    createOut.textContent = "";
+    createOut.hidden = true;
+    genBtn.hidden = false;
+  };
 
   const intro = el(
     "div",
@@ -308,6 +339,12 @@ export async function mountReceiveHub(mount, { focusOpen = false } = {}) {
   );
 
   // Panel 1: One-click Private Receiving Link (5-Family Sovereign + 32 one-time PQ prekeys ON BY DEFAULT!)
+  const backupGuide = el(
+    "p",
+    { class: "guide-note" },
+    el("strong", { text: "Two backups before sharing: " }),
+    "Your permanent key (.sec or recovery sheet) opens timed links and saved .pivault files. Your separate one-time keys backup (.json) is required to open hosted one-read deliveries on another device (otherwise only this browser has them)."
+  );
   const labelInput = el("input", { id: "recv-label-in", type: "text", class: "input", "aria-label": "Link name (optional)", placeholder: "e.g. Tips or Legal intake", maxlength: "64" });
   const wrapPassInput = el("input", { id: "recv-wrap-pass", type: "password", class: "input", "aria-label": "Private key password (optional)", placeholder: "Optional password to protect your .sec key file", autocomplete: "new-password" });
   const createErr = el("p", { class: "alert-err", role: "alert", hidden: true });
@@ -430,6 +467,25 @@ export async function mountReceiveHub(mount, { focusOpen = false } = {}) {
         onclick: () => { urlField.select(); doCopy(); },
       }, urlField, copyBtn);
 
+      activeSecBytes?.fill(0);
+      activeSecBytes = secDownloadBytes;
+      activePrekeyJson = prekeyBackupJson;
+      activePaperKey = kp.paperKeyLine;
+      backupDonePrimary = false;
+      backupDonePrekeys = !prekeyBackupJson;
+      hasActiveSetup = true;
+
+      const checkPrimaryEl = el("span", { class: "caption mono", text: "[ ] 1. Permanent key (.sec) or recovery sheet (timed links & .pivault files)" });
+      const checkPrekeysEl = prekeyBackupJson
+        ? el("span", { class: "caption mono", text: `[ ] 2. One-time keys backup (.json) (one-read links on another device${prekeysStored ? "; also cached in this browser" : "; browser storage unavailable, required now"})` })
+        : null;
+      const syncChecklist = () => {
+        checkPrimaryEl.textContent = `${backupDonePrimary ? "[x]" : "[ ]"} 1. Permanent key (.sec) or recovery sheet (timed links & .pivault files)`;
+        if (checkPrekeysEl) {
+          checkPrekeysEl.textContent = `${backupDonePrekeys ? "[x]" : "[ ]"} 2. One-time keys backup (.json) (one-read links on another device${prekeysStored ? "; also cached in this browser" : "; browser storage unavailable, required now"})`;
+        }
+      };
+
       const stampSlot = el("div", { class: "seal-slot", title: "Unique visual seal for this receiving address." });
       stampSlot.innerHTML = renderSealSvg(kp.fingerprint, { tone: "jade" });
       const qrBox = el("div", { class: "qr-box", hidden: offlineOnly });
@@ -444,8 +500,8 @@ export async function mountReceiveHub(mount, { focusOpen = false } = {}) {
             el("p", {
               class: "caption",
               text: prekeysUploaded
-                ? `Save both backups privately: your private key (.sec) or recovery sheet opens timed links and saved .pivault files, while the separate one-time keys backup (.json) is required to open one-read deliveries on another device. ${prekeysStored ? "" : "This browser could not save the one-time keys. Download the backup before sharing this link."}`
-                : "Save your private key (.sec) or recovery sheet now.",
+                ? `Save both backups privately before sharing this link. This setup stays open if you switch tabs until you discard it.${prekeysStored ? "" : " This browser could not store one-time keys; download the .json backup now."}`
+                : "Save your private key (.sec) or recovery sheet now. This setup stays open if you switch tabs until you discard it.",
             })
           )
         ),
@@ -455,16 +511,33 @@ export async function mountReceiveHub(mount, { focusOpen = false } = {}) {
           el("span", { class: "safety-words", text: safetyWords }),
           el("span", { class: "caption mono", text: `${formatSealCode(kp.fingerprint)} · Key fingerprint: ${groupFingerprint(kp.fingerprint)}` })
         ),
+        el("div", { class: "stack" },
+          el("span", { class: "label-sm", text: "Recovery checklist" }),
+          checkPrimaryEl,
+          checkPrekeysEl
+        ),
         el("div", { class: "row" },
-          el("button", { type: "button", class: "btn-burn btn-sm", text: "Download private key", onclick: () => triggerDownload(secDownloadBytes, `brave-receive-${idTag}.sec`) }),
+          el("button", {
+            type: "button",
+            class: "btn-burn btn-sm",
+            text: "Download private key",
+            onclick: () => {
+              if (!activeSecBytes) return;
+              triggerDownload(activeSecBytes, `brave-receive-${idTag}.sec`);
+              backupDonePrimary = true;
+              syncChecklist();
+            },
+          }),
           offlineOnly ? el("button", { type: "button", class: "btn-primary btn-sm", text: "Download public key", onclick: () => triggerDownload(kp.pubFile, `brave-public-${idTag}.pub`) }) : null,
           el("button", {
             type: "button",
             class: "btn-outline btn-sm",
             text: "Recovery sheet",
             onclick: () => {
-              const html = buildRecoverySheetHtml({ label, receiveUrl, fingerprint: kp.fingerprint, safetyWords, suiteLabel, paperKeyLine: kp.paperKeyLine, createdAt: dateTag });
+              const html = buildRecoverySheetHtml({ label, receiveUrl, fingerprint: kp.fingerprint, safetyWords, suiteLabel, paperKeyLine: activePaperKey || kp.paperKeyLine, createdAt: dateTag });
               triggerDownload(ENC.encode(html), `brave-recovery-${idTag}.html`, "text/html;charset=utf-8");
+              backupDonePrimary = true;
+              syncChecklist();
             },
           }),
           prekeyBackupJson
@@ -472,9 +545,20 @@ export async function mountReceiveHub(mount, { focusOpen = false } = {}) {
                 type: "button",
                 class: "btn-outline btn-sm",
                 text: "One-time keys backup",
-                onclick: () => triggerDownload(ENC.encode(prekeyBackupJson), `brave-prekeys-${idTag}.json`, "application/json"),
+                onclick: () => {
+                  if (!activePrekeyJson) return;
+                  triggerDownload(ENC.encode(activePrekeyJson), `brave-prekeys-${idTag}.json`, "application/json");
+                  backupDonePrekeys = true;
+                  syncChecklist();
+                },
               })
-            : null
+            : null,
+          el("button", {
+            type: "button",
+            class: "btn-burn-soft",
+            text: "Done / Discard setup",
+            onclick: clearCreatedSetup,
+          })
         ),
         offlineOnly ? null : el("div", { class: "qr-panel" }, qrBox, el("span", { class: "caption", text: "Anyone with this QR or link can send you private files without an account." }))
       );
@@ -489,6 +573,7 @@ export async function mountReceiveHub(mount, { focusOpen = false } = {}) {
   });
 
   const paneCreate = el("div", { class: "sub-panel" },
+    backupGuide,
     el("div", { class: "stack" }, el("label", { class: "label-sm", for: "recv-label-in", text: "Link name (optional)" }), labelInput),
     el("div", { class: "stack" }, el("label", { class: "label-sm", for: "recv-wrap-pass", text: "Private key password (optional)" }), wrapPassInput),
     createErr, genBtn, createOut
@@ -613,7 +698,7 @@ export async function mountReceiveHub(mount, { focusOpen = false } = {}) {
 
   const tabs = [
     ["create", "Create link", paneCreate],
-    ["send", "Send to link", paneSend],
+    ["send", "Send to an address", paneSend],
     ["unlock", "Open file", paneUnlock],
   ];
   const tabBtns = {};
@@ -634,6 +719,29 @@ export async function mountReceiveHub(mount, { focusOpen = false } = {}) {
 
   mount.append(intro, tabBar, paneCreate, paneSend, paneUnlock);
   if (focusOpen) setSub("unlock");
+  else if (focusSend) { setSub("send"); toInput.focus(); }
+
+  const onBeforeUnload = (ev) => {
+    if (hasActiveSetup && (!backupDonePrimary || !backupDonePrekeys)) {
+      ev.preventDefault();
+      ev.returnValue = "";
+    }
+  };
+  window.addEventListener("beforeunload", onBeforeUnload);
+
+  return {
+    setSub,
+    dispose() {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      clearCreatedSetup();
+      loadedContainer?.fill(0);
+      loadedSec?.fill(0);
+      for (const f of unlockedFiles) f.bytes?.fill(0);
+      unlockedFiles = [];
+      labelInput.value = wrapPassInput.value = toInput.value = secPassIn.value = paperIn.value = pskIn.value = "";
+      mount.textContent = "";
+    },
+  };
 }
 
 export async function mountSendTo(mount, pubId) {
@@ -692,6 +800,9 @@ export async function mountSendTo(mount, pubId) {
   let selectedMode = "burn";
   let kdfProfile = 1;
   let senderIdentity = null;
+  let readingFiles = 0;
+  let sealingNow = false;
+  let sendGen = 0;
 
   const noteInput = el("textarea", {
     class: "pad-input",
@@ -705,6 +816,8 @@ export async function mountSendTo(mount, pubId) {
   const attachBtn = el("button", { type: "button", class: "drop-btn", text: "Drop files up to 50 MB, or choose files" });
   attachBtn.addEventListener("click", () => filePicker.click());
 
+  let syncSendLock = () => {};
+
   function renderChips() {
     chipsWrap.textContent = "";
     chipsWrap.hidden = files.length === 0;
@@ -713,16 +826,44 @@ export async function mountSendTo(mount, pubId) {
         el("span", { class: "chip" },
           el("span", { class: "chip-name", text: f.name }),
           el("span", { class: "chip-size", text: formatBytes(f.bytes.byteLength) }),
-          el("button", { type: "button", class: "chip-rm", text: "×", onclick: () => { files[idx].bytes.fill(0); files.splice(idx, 1); renderChips(); } })
+          el("button", { type: "button", class: "chip-rm", text: "×", onclick: () => { if (sealingNow || readingFiles > 0) return; files[idx].bytes.fill(0); files.splice(idx, 1); renderChips(); } })
         )
       );
     });
   }
-  async function addFiles(list) {
-    for (const f of Array.from(list || [])) {
-      files.push({ name: f.name || `file-${Date.now()}.bin`, type: f.type || "application/octet-stream", bytes: new Uint8Array(await f.arrayBuffer()) });
+  async function addFiles(list, names = null) {
+    if (sealingNow) return;
+    const arr = Array.from(list || []);
+    if (!arr.length) return;
+    const myGen = sendGen;
+    readingFiles++;
+    syncSendLock();
+    const batch = [];
+    try {
+      for (let i = 0; i < arr.length; i++) {
+        const f = arr[i];
+        const nm = (names && names[i]) || f.name || `file-${Date.now()}.bin`;
+        const b = new Uint8Array(await f.arrayBuffer());
+        batch.push({ name: nm, type: f.type || "application/octet-stream", bytes: b });
+      }
+      if (myGen !== sendGen) {
+        batch.forEach((x) => x.bytes.fill(0));
+        return;
+      }
+      files.push(...batch);
+      errLine.hidden = true;
+      renderChips();
+    } catch (e) {
+      batch.forEach((x) => x.bytes.fill(0));
+      if (myGen === sendGen) {
+        errLine.textContent = e?.message || "Could not read selected file(s). None of the files in that selection were added.";
+        errLine.hidden = false;
+        renderChips();
+      }
+    } finally {
+      readingFiles = Math.max(0, readingFiles - 1);
+      syncSendLock();
     }
-    renderChips();
   }
   filePicker.addEventListener("change", async () => { await addFiles(filePicker.files); filePicker.value = ""; });
 
@@ -822,8 +963,23 @@ export async function mountSendTo(mount, pubId) {
   const outWrap = el("div", { class: "panel-card", hidden: true });
   const sealBtn = el("button", { type: "button", class: "btn-primary", text: "Seal & copy link" });
 
+  syncSendLock = () => {
+    const locked = sealingNow || readingFiles > 0;
+    sealBtn.disabled = locked;
+    if (!sealingNow) {
+      sealBtn.textContent = readingFiles > 0
+        ? "Preparing files..."
+        : (selectedMode === "offline" ? "Save offline file" : "Seal & copy link");
+    }
+  };
+
   async function doSealTo() {
-    if (sealBtn.disabled) return;
+    if (sealingNow || sealBtn.disabled) return;
+    if (readingFiles > 0) {
+      errLine.textContent = "Wait for selected files to finish loading before sealing.";
+      errLine.hidden = false;
+      return;
+    }
     errLine.hidden = true; outWrap.hidden = true;
     if (!noteInput.value.trim() && files.length === 0) {
       errLine.textContent = "Write a note or attach a file first.";
@@ -833,6 +989,7 @@ export async function mountSendTo(mount, pubId) {
     const controls = [noteInput, filePicker, attachBtn, pskInput, pskReveal, pskGen, signChk, kdf64, kdf256,
       ...modeButtons.map(([, b]) => b), ...chipsWrap.querySelectorAll("button")];
     controls.forEach(control => { control.disabled = true; });
+    sealingNow = true;
     sealBtn.disabled = true;
     sealBtn.textContent = signChk.checked ? "Signing & sealing..." : "Sealing on your device...";
     try {
@@ -924,9 +1081,9 @@ export async function mountSendTo(mount, pubId) {
       errLine.textContent = err.message || "Could not lock payload.";
       errLine.hidden = false;
     } finally {
+      sealingNow = false;
       controls.forEach(control => { control.disabled = false; });
-      sealBtn.disabled = false;
-      sealBtn.textContent = selectedMode === "offline" ? "Save offline file" : "Seal & copy link";
+      syncSendLock();
     }
   }
 
@@ -942,7 +1099,26 @@ export async function mountSendTo(mount, pubId) {
   scratch.addEventListener("dragleave", () => scratch.classList.remove("is-drag"));
   scratch.addEventListener("drop", async (e) => {
     e.preventDefault(); scratch.classList.remove("is-drag");
-    if (!sealBtn.disabled && e.dataTransfer?.files?.length) await addFiles(e.dataTransfer.files);
+    if (sealingNow) return;
+    const ens = [...(e.dataTransfer?.items || [])].map((x) => x.webkitGetAsEntry?.()).filter(Boolean);
+    if (ens.some((x) => x.isDirectory)) {
+      const myGen = sendGen;
+      readingFiles++;
+      syncSendLock();
+      try {
+        const { readEntry } = await import("./seal-flow.js");
+        const r = [];
+        for (const x of ens) r.push(...(await readEntry(x)));
+        if (myGen === sendGen && r.length) await addFiles(r.map((x) => x.f), r.map((x) => x.n));
+      } catch (ex) {
+        if (myGen === sendGen) { errLine.textContent = ex?.message || "Could not read folder."; errLine.hidden = false; }
+      } finally {
+        readingFiles = Math.max(0, readingFiles - 1);
+        syncSendLock();
+      }
+      return;
+    }
+    if (e.dataTransfer?.files?.length) await addFiles(e.dataTransfer.files);
   });
 
   const stampSlot = el("div", { class: "seal-slot", title: "Unique visual seal for this receiving address." });
@@ -967,6 +1143,16 @@ export async function mountSendTo(mount, pubId) {
     modeSeg, modeHelp,
     sealBtn, errLine, outWrap
   );
+  return {
+    dispose() {
+      sendGen++;
+      for (const f of files) f.bytes?.fill(0);
+      files.length = 0;
+      senderIdentity = null;
+      noteInput.value = pskInput.value = "";
+      mount.textContent = "";
+    },
+  };
 }
 
 export function mountPqClaimControls(container, { prekeyId = null } = {}) {
@@ -996,7 +1182,12 @@ export function mountPqClaimControls(container, { prekeyId = null } = {}) {
         return;
       }
       if (parsed?.keys && prekeyId in parsed.keys) {
-        importedPrekeyEntry = parsed.keys[prekeyId];
+        const entry = parsed.keys[prekeyId];
+        if (!isValidPrekeyEntry(entry)) {
+          secStatus.textContent = "Matching one-time key entry in that backup is incomplete or damaged.";
+          return;
+        }
+        importedPrekeyEntry = entry;
         secStatus.textContent = "Loaded one-time key from backup";
         secPass.hidden = true;
         return;
@@ -1058,12 +1249,54 @@ export function mountPqClaimControls(container, { prekeyId = null } = {}) {
       if (localMatch) localMatch.entry = null;
       secInput.value = secPass.value = paperInput.value = pskInput.value = "";
     },
-    checkReady() {
+    async checkReady() {
       if (prekeyId) {
-        if (!importedPrekeyEntry && !localMatch?.entry) throw new Error("Choose the matching one-time keys backup before opening.");
-      } else if (!paperInput.value.trim()) {
-        if (!secFileBytes) throw new Error("Choose your private key or paste your recovery key before opening.");
-        if (!secPass.hidden && !secPass.value) throw new Error("Enter the password for your private key.");
+        const activeEntry = importedPrekeyEntry || localMatch?.entry;
+        if (!activeEntry) {
+          throw new Error("Choose the matching one-time keys backup before opening. Nothing was claimed.");
+        }
+        if (!isValidPrekeyEntry(activeEntry)) {
+          throw new Error("That one-time key backup entry is incomplete or damaged. Nothing was claimed.");
+        }
+        const checkSec = await materializePrekeyEntry(activeEntry);
+        if (!checkSec) {
+          throw new Error("Could not restore the matching one-time key from that backup. Nothing was claimed.");
+        }
+        try {
+          await pivault2.pivault2ParseSec(checkSec, { cryptoEngine: engine });
+        } catch {
+          throw new Error("The matching one-time key in that backup is invalid. Nothing was claimed.");
+        } finally {
+          checkSec.fill(0);
+        }
+        return;
+      }
+      if (paperInput.value.trim()) {
+        const parsed = await pivault2.pivault2ParseSeedPaperKey(paperInput.value, { cryptoEngine: engine });
+        parsed.seed?.fill(0);
+        parsed.secBytes?.fill(0);
+        if (!parsed.ok) {
+          throw new Error(((parsed.errors && parsed.errors[0]) || "That recovery phrase is incomplete or invalid.") + " Nothing was claimed.");
+        }
+        return;
+      }
+      if (!secFileBytes) {
+        throw new Error("Choose your private key or paste your recovery key before opening.");
+      }
+      if (pivault2.isAnyWrappedSec(secFileBytes)) {
+        if (!secPass.value) throw new Error("Enter the password for your private key.");
+        const unwrapped = await pivault2.unwrapSecV2(secFileBytes, secPass.value, { cryptoEngine: engine });
+        try {
+          await pivault2.pivault2ParseSec(unwrapped.secBytes, { cryptoEngine: engine });
+        } finally {
+          unwrapped.secBytes.fill(0);
+        }
+        return;
+      }
+      try {
+        await pivault2.pivault2ParseSec(secFileBytes, { cryptoEngine: engine });
+      } catch {
+        throw new Error("That file is not a valid private key (.sec). Nothing was claimed.");
       }
     },
     async decryptClaimed(ciphertextBytes) {

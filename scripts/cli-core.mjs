@@ -34,9 +34,10 @@ const TTL_BY_MODE = { burn: 86400, "24h": 86400, "7d": 604800 };
 const ROOT_VARY_HEADER = { Vary: "Accept, User-Agent" };
 
 export class CliError extends Error {
-  constructor(message, exitCode = 1) {
+  constructor(message, exitCode = 1, details = null) {
     super(message);
     this.exitCode = exitCode;
+    if (details && typeof details === "object") this.details = details;
   }
 }
 
@@ -277,22 +278,150 @@ function safeOutFilename(name) {
   return BNE2.sanitizeFilename(name, "file.bin");
 }
 
-function writeNewFile(dest, data) {
-  try {
-    fs.writeFileSync(dest, data, { flag: "wx", mode: 0o600 });
-  } catch (err) {
-    if (err.code !== "EEXIST") throw err;
-    throw new CliError("Output already exists. Choose a new path: " + dest, 2);
+function validateWritableParent(destPath) {
+  const abs = path.resolve(destPath);
+  let cur = path.dirname(abs);
+  while (true) {
+    let st = null;
+    try {
+      st = fs.lstatSync(cur);
+    } catch (err) {
+      if (err.code !== "ENOENT") {
+        throw new CliError(`Destination path cannot be inspected (${err.code || err.message}): ${cur}`, 2);
+      }
+    }
+    if (st) {
+      if (!st.isDirectory()) {
+        throw new CliError(`Destination parent path is blocked by an existing file: ${cur}`, 2);
+      }
+      try {
+        fs.accessSync(cur, fs.constants.W_OK | fs.constants.X_OK);
+      } catch {
+        throw new CliError(`Destination directory is not writable: ${cur}`, 2);
+      }
+      return cur;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) {
+      throw new CliError(`Destination parent directory does not exist: ${cur}`, 2);
+    }
+    cur = parent;
   }
 }
 
-function writeExtractedFiles(files, outDir) {
-  const saved = [];
+function validateOutDir(outDir) {
+  if (typeof outDir !== "string" || !outDir.trim()) {
+    throw new CliError("Output directory path cannot be empty", 2);
+  }
+  const absOut = path.resolve(outDir);
+  let st = null;
+  try {
+    st = fs.lstatSync(absOut);
+  } catch (err) {
+    if (err.code !== "ENOENT") {
+      throw new CliError(`Output directory cannot be inspected (${err.code || err.message}): ${absOut}`, 2);
+    }
+  }
+  if (st) {
+    if (!st.isDirectory()) {
+      throw new CliError(`Output directory path is occupied by an existing file: ${absOut}`, 2);
+    }
+    try {
+      fs.accessSync(absOut, fs.constants.W_OK | fs.constants.X_OK);
+    } catch {
+      throw new CliError(`Output directory is not writable: ${absOut}`, 2);
+    }
+    return absOut;
+  }
+  validateWritableParent(absOut);
+  return absOut;
+}
+
+function validateOutputDestinations({ outDir = null, writeNoteToPath = null, noEcho = false } = {}) {
+  if (noEcho && !writeNoteToPath) {
+    throw new CliError("noEcho requires writeNoteToPath so a decrypted note cannot be suppressed without being saved", 2);
+  }
+  const absOut = outDir !== null && outDir !== undefined ? validateOutDir(outDir) : null;
+  let absNote = null;
+  if (writeNoteToPath !== null && writeNoteToPath !== undefined) {
+    if (typeof writeNoteToPath !== "string" || !writeNoteToPath.trim()) {
+      throw new CliError("Note destination path cannot be empty", 2);
+    }
+    absNote = path.resolve(String(writeNoteToPath));
+    if (fs.existsSync(absNote)) {
+      throw new CliError(`Choose a new note destination before opening: ${absNote}`, 2);
+    }
+    validateWritableParent(absNote);
+  }
+  if (absOut && absNote && (absNote === absOut || absNote.startsWith(absOut + path.sep))) {
+    throw new CliError(`Choose distinct destinations: writeNoteToPath (${absNote}) must not reside inside outDir (${absOut})`, 2);
+  }
+  return { absOut, absNote };
+}
+
+function writeNewFile(dest, data) {
+  const buf = typeof data === "string" ? Buffer.from(data, "utf8") : Buffer.from(data);
+  const absDest = path.resolve(dest);
+  const dir = path.dirname(absDest);
+  const tmpPath = path.join(dir, `.brave-tmp-${crypto.randomBytes(6).toString("hex")}`);
+  let tmpCreated = false;
+  try {
+    fs.writeFileSync(tmpPath, buf, { flag: "wx", mode: 0o600 });
+    tmpCreated = true;
+    const written = fs.statSync(tmpPath).size;
+    if (written !== buf.byteLength) {
+      throw new CliError(`Short write verified on ${absDest} (${written}/${buf.byteLength} B)`, 5);
+    }
+    try {
+      fs.linkSync(tmpPath, absDest);
+    } catch (linkErr) {
+      if (linkErr.code === "EEXIST") {
+        throw new CliError("Output already exists. Choose a new path: " + absDest, 2);
+      }
+      if (linkErr.code === "EXDEV" || linkErr.code === "EPERM" || linkErr.code === "ENOSYS") {
+        if (fs.existsSync(absDest)) {
+          throw new CliError("Output already exists. Choose a new path: " + absDest, 2);
+        }
+        fs.renameSync(tmpPath, absDest);
+        tmpCreated = false;
+      } else {
+        throw linkErr;
+      }
+    }
+  } finally {
+    if (tmpCreated) {
+      try { fs.unlinkSync(tmpPath); } catch {}
+    }
+  }
+}
+
+function stageEncryptedCiphertext(ctBytes, ext, hintId = "drop", stageDir = null) {
+  const safeHint = String(hintId || "drop").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 20) || "drop";
+  const filename = `brave-staged-${safeHint}-${crypto.randomBytes(4).toString("hex")}${ext}`;
+  const candidates = [];
+  if (stageDir) candidates.push(path.resolve(stageDir));
+  candidates.push(os.tmpdir());
+  let lastErr = null;
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const dest = path.join(dir, filename);
+      writeNewFile(dest, ctBytes);
+      return dest;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw new CliError(`Could not stage encrypted ciphertext for recovery: ${lastErr?.message || "unknown error"}`, 5);
+}
+
+function writeExtractedFiles(files, outDir, reservedPaths = new Set()) {
   if (!outDir) {
     return files.map((f) => ({ name: safeOutFilename(f.name), type: f.type, size: f.bytes.byteLength }));
   }
   const absOut = path.resolve(outDir);
   fs.mkdirSync(absOut, { recursive: true });
+  const saved = [];
   const nextSuffix = new Map();
   for (const f of files) {
     const base = safeOutFilename(f.name);
@@ -302,9 +431,11 @@ function writeExtractedFiles(files, outDir) {
       const candidate = n ? `${stem}-${n}${ext}` : base;
       const dest = path.resolve(absOut, candidate);
       if (path.dirname(dest) !== absOut) throw new Error("Blocked unsafe extraction path");
+      if (reservedPaths.has(dest)) continue;
       try {
-        fs.writeFileSync(dest, f.bytes, { flag: "wx", mode: 0o600 });
+        writeNewFile(dest, f.bytes);
       } catch (err) {
+        if (err instanceof CliError && err.exitCode === 2 && /already exists/i.test(err.message)) continue;
         if (err.code === "EEXIST") continue;
         throw err;
       }
@@ -458,51 +589,145 @@ async function opSealSymmetric({ note = "", filePaths = [], mode = "burn", passp
   }
 }
 
-async function opOpenSymmetric({ target, passphrase = "", key = "", expectSigner = "", outDir = null }) {
+async function opOpenSymmetric({ target, passphrase = "", key = "", expectSigner = "", outDir = null, writeNoteToPath = null, noEcho = false, stageDir = null }) {
+  const { absNote } = validateOutputDestinations({ outDir, writeNoteToPath, noEcho });
+  const reserved = new Set(absNote ? [absNote] : []);
+
   if (/^https?:\/\//i.test(target)) {
     const u = new URL(target);
     const id = extractId(u.pathname, "s");
-    if (!id) throw new Error("URL must contain /s/<id>");
+    if (!id) throw new CliError("URL must contain /s/<id>", 2);
     const frag = BNE2.parseShareFragment(u.hash);
+    if (frag.mode !== "sym") {
+      frag.keyBytes?.fill(0);
+      throw new CliError("URL fragment missing symmetric #k.<key> or #p.<key>; use receive-open for #pq", 2);
+    }
     if (frag.passphraseRequired && !passphrase) {
       frag.keyBytes.fill(0);
       throw new CliError("Provide --pass before opening this password-protected link", 2);
     }
-    if (frag.mode !== "sym") throw new Error("URL fragment missing symmetric #k.<key> or #p.<key>; use pq-open for #pq");
 
     const res = await fetch(`${u.origin}/api/v1/blobs/${encodeURIComponent(id)}/claim`, { method: "POST" });
-    if (res.status === 429) throw new CliError("Rate limit exceeded (429)", 5);
-    if (res.status === 404) throw new CliError("Envelope unavailable (404): already burned, expired, or not found", 3);
-    if (!res.ok) throw new CliError(`Envelope unavailable (${res.status})`, res.status >= 500 ? 5 : 4);
+    if (res.status === 429) { frag.keyBytes.fill(0); throw new CliError("Rate limit exceeded (429)", 5); }
+    if (res.status === 404) { frag.keyBytes.fill(0); throw new CliError("Envelope unavailable (404): already burned, expired, or not found", 3); }
+    if (!res.ok) { frag.keyBytes.fill(0); throw new CliError(`Envelope unavailable (${res.status})`, res.status >= 500 ? 5 : 4); }
     const burned = res.headers.get("x-brave-burned") === "true";
     const expectedSha = res.headers.get("x-brave-ciphertext-sha256");
     const ct = new Uint8Array(await res.arrayBuffer());
     const actualSha = sha256Hex(ct);
     if (expectedSha && HEX64_RE.test(expectedSha) && actualSha !== expectedSha.toLowerCase()) {
+      ct.fill(0);
+      frag.keyBytes.fill(0);
       throw new CliError("Ciphertext SHA-256 verification failed", 4);
     }
-    const pt = await BNE2.openSymmetric(ct, { keyBytes: frag.keyBytes, passphrase });
-    ct.fill(0);
-    frag.keyBytes.fill(0);
+    const unlockHint = frag.passphraseRequired ? `--key "<link-key>" --pass "<password>"` : `--key "<link-key>"`;
+    let pt;
+    try {
+      pt = await BNE2.openSymmetric(ct, { keyBytes: frag.keyBytes, passphrase });
+    } catch (decErr) {
+      // Preserve encrypted ciphertext locally if a burned drop failed decryption (e.g. wrong password)
+      let stagedPath = null;
+      if (burned) {
+        try { stagedPath = stageEncryptedCiphertext(ct, ".bne2", id, stageDir); } catch {}
+      }
+      ct.fill(0);
+      frag.keyBytes.fill(0);
+      if (stagedPath) {
+        throw new CliError(
+          `${decErr.message || "Decryption failed"}. Encrypted ciphertext preserved at ${stagedPath} (mode 0600, zero plaintext written). Retry offline with: node brave-cli.mjs open "${stagedPath}" ${unlockHint}${outDir ? ` --out "${outDir}"` : ""}`,
+          classifyCliExitCode(decErr),
+          { stagedCiphertextPath: stagedPath, burned, ciphertextSha256: actualSha }
+        );
+      }
+      throw decErr;
+    } finally {
+      frag.keyBytes.fill(0);
+    }
     const env = BNE2.unpackEnvelope(pt);
     pt.fill(0);
     const senderAuth = (env.auth || expectSigner)
       ? await SAFETY_AUTH.verifyEnvelopeAuth(env, { expectSigner })
       : null;
-    const files = writeExtractedFiles(env.files, outDir);
+
+    if (env.files.length > 0 && !outDir) {
+      const stagedPath = stageEncryptedCiphertext(ct, ".bne2", id, stageDir);
+      const fileList = env.files.map((f) => ({ name: safeOutFilename(f.name), type: f.type, size: f.bytes.byteLength }));
+      for (const f of env.files) f.bytes.fill(0);
+      ct.fill(0);
+      const recoveryCommand = `node brave-cli.mjs open "${stagedPath}" ${unlockHint} --out ./files`;
+      throw new CliError(
+        `Envelope contains ${fileList.length} file(s) but no output directory (--out / outDir) was provided. Encrypted ciphertext preserved at ${stagedPath} (mode 0600, zero plaintext on disk). Extract locally with: ${recoveryCommand}`,
+        2,
+        {
+          stagedCiphertextPath: stagedPath,
+          burned,
+          filesCount: fileList.length,
+          savedFilesCount: 0,
+          files: fileList,
+          ciphertextSha256: actualSha,
+          sealCode: formatSealCode(actualSha),
+          recoveryCommand,
+        }
+      );
+    }
+
+    let files;
+    let savedNotePath = null;
+    try {
+      files = writeExtractedFiles(env.files, outDir, reserved);
+      if (absNote) {
+        fs.mkdirSync(path.dirname(absNote), { recursive: true });
+        writeNewFile(absNote, typeof env.note === "string" ? env.note : "");
+        savedNotePath = absNote;
+      }
+    } catch (diskErr) {
+      const stagedPath = stageEncryptedCiphertext(ct, ".bne2", id, stageDir);
+      for (const f of env.files) f.bytes.fill(0);
+      ct.fill(0);
+      const recoveryCommand = `node brave-cli.mjs open "${stagedPath}" ${unlockHint} --out ./recovered`;
+      throw new CliError(
+        `Disk write failed after claiming (${diskErr.message}). Encrypted ciphertext preserved at ${stagedPath} (mode 0600, zero plaintext on disk). Recover with: ${recoveryCommand}`,
+        5,
+        { stagedCiphertextPath: stagedPath, burned, ciphertextSha256: actualSha, recoveryCommand }
+      );
+    }
+    ct.fill(0);
     for (const f of env.files) f.bytes.fill(0);
-    return { note: env.note, files, burned, ciphertextSha256: actualSha, sealCode: formatSealCode(actualSha), ...(senderAuth?.verified ? { verifiedSender: senderAuth } : {}) };
+    const savedFilesCount = files.filter((f) => Boolean(f.savedPath)).length;
+    const savedBytesTotal = files.reduce((a, f) => a + (f.savedPath ? f.size : 0), 0);
+    return {
+      ok: true,
+      note: env.note,
+      files,
+      filesCount: files.length,
+      savedFilesCount,
+      savedBytesTotal,
+      ...(savedNotePath ? { savedNotePath } : {}),
+      burned,
+      ciphertextSha256: actualSha,
+      sealCode: formatSealCode(actualSha),
+      ...(senderAuth?.verified ? { verifiedSender: senderAuth } : {}),
+    };
   }
 
-  // Offline .html envelope file
-  const html = fs.readFileSync(path.resolve(target), "utf8");
-  const ct = OFFLINE_ENV.extractOfflinePayloadFromHtml(html);
+  // Offline .html or staged .bne2 envelope file
+  const rawDisk = new Uint8Array(fs.readFileSync(path.resolve(target)));
+  const isRawBne2 = rawDisk.byteLength >= 66 && DEC.decode(rawDisk.subarray(0, 4)) === "BNE2";
+  const ct = isRawBne2 ? rawDisk : OFFLINE_ENV.extractOfflinePayloadFromHtml(DEC.decode(rawDisk));
   const actualSha = sha256Hex(ct);
   const hasPass = (ct[4] & 1) !== 0;
   let pt;
   try {
-    if (hasPass) {
-      if (!passphrase) throw new Error("This offline envelope requires --pass <passphrase>");
+    if (isRawBne2) {
+      const keyBytes = parseKeyInput(key || passphrase);
+      try {
+        if (hasPass && !passphrase) throw new CliError("This staged envelope requires both --key and --pass", 2);
+        pt = await BNE2.openSymmetric(ct, { keyBytes, passphrase: hasPass ? passphrase : "" });
+      } finally {
+        keyBytes.fill(0);
+      }
+    } else if (hasPass) {
+      if (!passphrase) throw new CliError("This offline envelope requires --pass <passphrase>", 2);
       pt = await BNE2.openSymmetric(ct, { passphrase });
     } else {
       const keyBytes = parseKeyInput(key || passphrase);
@@ -517,9 +742,31 @@ async function opOpenSymmetric({ target, passphrase = "", key = "", expectSigner
   const senderAuth = (env.auth || expectSigner)
     ? await SAFETY_AUTH.verifyEnvelopeAuth(env, { expectSigner })
     : null;
-  const files = writeExtractedFiles(env.files, outDir);
+  const files = writeExtractedFiles(env.files, outDir, reserved);
+  let savedNotePath = null;
+  if (absNote) {
+    fs.mkdirSync(path.dirname(absNote), { recursive: true });
+    writeNewFile(absNote, typeof env.note === "string" ? env.note : "");
+    savedNotePath = absNote;
+  }
   for (const f of env.files) f.bytes.fill(0);
-  return { ok: true, note: env.note, files: files.map((f) => ({ ...f, ...(f.savedPath ? { path: f.savedPath } : {}) })), burned: false, offline: true, sha256: actualSha, ciphertextSha256: actualSha, sealCode: formatSealCode(actualSha), ...(senderAuth?.verified ? { verifiedSender: senderAuth } : {}) };
+  const savedFilesCount = files.filter((f) => Boolean(f.savedPath)).length;
+  const savedBytesTotal = files.reduce((a, f) => a + (f.savedPath ? f.size : 0), 0);
+  return {
+    ok: true,
+    note: env.note,
+    files: files.map((f) => ({ ...f, ...(f.savedPath ? { path: f.savedPath } : {}) })),
+    filesCount: files.length,
+    savedFilesCount,
+    savedBytesTotal,
+    ...(savedNotePath ? { savedNotePath } : {}),
+    burned: false,
+    offline: true,
+    sha256: actualSha,
+    ciphertextSha256: actualSha,
+    sealCode: formatSealCode(actualSha),
+    ...(senderAuth?.verified ? { verifiedSender: senderAuth } : {}),
+  };
 }
 
 async function opInspectOfflineFile({ filePath }) {
@@ -664,17 +911,32 @@ async function opPqKeygen({ outSecPath = null, outPubPath = null, passphrase = "
     secBytes.fill(0);
     throw new CliError("Choose distinct, unused paths for the recipient keys", 2);
   }
+  for (const dest of destinations) {
+    try {
+      validateWritableParent(dest);
+    } catch (e) {
+      secBytes.fill(0);
+      throw e;
+    }
+  }
   let savedSec = null;
   let savedPub = null;
-  if (outSecPath) {
-    savedSec = path.resolve(outSecPath);
-    fs.mkdirSync(path.dirname(savedSec), { recursive: true });
-    writeNewFile(savedSec, secBytes);
-  }
-  if (outPubPath) {
-    savedPub = path.resolve(outPubPath);
-    fs.mkdirSync(path.dirname(savedPub), { recursive: true });
-    writeNewFile(savedPub, kp.pubFile);
+  try {
+    if (outSecPath) {
+      savedSec = path.resolve(outSecPath);
+      fs.mkdirSync(path.dirname(savedSec), { recursive: true });
+      writeNewFile(savedSec, secBytes);
+    }
+    if (outPubPath) {
+      savedPub = path.resolve(outPubPath);
+      fs.mkdirSync(path.dirname(savedPub), { recursive: true });
+      writeNewFile(savedPub, kp.pubFile);
+    }
+  } catch (writeErr) {
+    if (savedSec) { try { fs.rmSync(savedSec, { force: true }); } catch {} }
+    if (savedPub) { try { fs.rmSync(savedPub, { force: true }); } catch {} }
+    secBytes.fill(0);
+    throw writeErr;
   }
   secBytes.fill(0);
 
@@ -862,7 +1124,9 @@ async function opPqSeal({ recipient, note = "", filePaths = [], passphrase = "",
   }
 }
 
-async function opPqOpen({ target, secPath = null, paperKey = null, secPassphrase = "", pskPassphrase = "", expectSigner = "", outDir = null }) {
+async function opPqOpen({ target, secPath = null, paperKey = null, secPassphrase = "", pskPassphrase = "", expectSigner = "", outDir = null, writeNoteToPath = null, noEcho = false, stageDir = null }) {
+  const { absNote } = validateOutputDestinations({ outDir, writeNoteToPath, noEcho });
+  const reserved = new Set(absNote ? [absNote] : []);
   const u = /^https?:\/\//i.test(target) ? new URL(target) : null;
   const id = u && extractId(u.pathname, "s");
   if (u && !id) throw new CliError("URL must contain /s/<id>", 2);
@@ -873,13 +1137,13 @@ async function opPqOpen({ target, secPath = null, paperKey = null, secPassphrase
   let secBytes;
   if (paperKey) {
     const parsed = await PIVAULT2.pivault2ParseSeedPaperKey(paperKey, { cryptoEngine: ENGINE });
-    if (!parsed.ok || !parsed.secBytes) throw new Error(parsed.errors?.[0] || "Invalid recovery seed");
+    if (!parsed.ok || !parsed.secBytes) throw new CliError(parsed.errors?.[0] || "Invalid recovery seed", 2);
     parsed.seed?.fill(0);
     secBytes = parsed.secBytes;
   } else if (secPath) {
     if (/^\s*PIVAULT-SEED-V[12]/i.test(String(secPath))) {
       const parsed = await PIVAULT2.pivault2ParseSeedPaperKey(secPath, { cryptoEngine: ENGINE });
-      if (!parsed.ok || !parsed.secBytes) throw new Error(parsed.errors?.[0] || "Invalid recovery seed");
+      if (!parsed.ok || !parsed.secBytes) throw new CliError(parsed.errors?.[0] || "Invalid recovery seed", 2);
       parsed.seed?.fill(0);
       secBytes = parsed.secBytes;
     } else {
@@ -889,7 +1153,7 @@ async function opPqOpen({ target, secPath = null, paperKey = null, secPassphrase
         : rawSec;
     }
   } else {
-    throw new Error("Provide --key <.sec path or PIVAULT-SEED-V2/V1 line>");
+    throw new CliError("Provide --key <.sec path or PIVAULT-SEED-V2/V1 line>", 2);
   }
 
   try {
@@ -907,23 +1171,88 @@ async function opPqOpen({ target, secPath = null, paperKey = null, secPassphrase
     } else {
       ctBytes = new Uint8Array(fs.readFileSync(path.resolve(target)));
     }
+    const ctSha = sha256Hex(ctBytes);
     const needsPsk = PIVAULT2.containerRequiresPsk(ctBytes);
-    const dec = await PIVAULT2.pivault2Decrypt(secBytes, ctBytes, {
-      pskOptions: needsPsk ? { passphrase: pskPassphrase } : undefined,
-      cryptoEngine: ENGINE,
-      legacyV1Ext: PIVAULT_EXT,
-    });
+    let dec;
+    try {
+      dec = await PIVAULT2.pivault2Decrypt(secBytes, ctBytes, {
+        pskOptions: needsPsk ? { passphrase: pskPassphrase } : undefined,
+        cryptoEngine: ENGINE,
+        legacyV1Ext: PIVAULT_EXT,
+      });
+    } catch (decErr) {
+      if (u && burned) {
+        let stagedPath = null;
+        try { stagedPath = stageEncryptedCiphertext(ctBytes, ".pivault", id, stageDir); } catch {}
+        if (stagedPath) {
+          throw new CliError(
+            `${decErr.message || "Decryption failed"}. Encrypted vault preserved at ${stagedPath} (mode 0600, zero plaintext on disk). Retry offline with: node brave-cli.mjs receive-open "${stagedPath}" --key <key.sec>${outDir ? ` --out "${outDir}"` : ""}`,
+            classifyCliExitCode(decErr),
+            { stagedCiphertextPath: stagedPath, burned, ciphertextSha256: ctSha }
+          );
+        }
+      }
+      throw decErr;
+    }
     const env = tryUnpackPivaultPlaintext(dec.plaintext);
     const senderAuth = (env.auth || expectSigner)
       ? await SAFETY_AUTH.verifyEnvelopeAuth(env, { recipientFp: dec.recipientFingerprint || "", expectSigner })
       : null;
-    const files = writeExtractedFiles(env.files, outDir);
+
+    if (u && env.files.length > 0 && !outDir) {
+      const stagedPath = stageEncryptedCiphertext(ctBytes, ".pivault", id, stageDir);
+      const fileList = env.files.map((f) => ({ name: safeOutFilename(f.name), type: f.type, size: f.bytes.byteLength }));
+      for (const f of env.files) f.bytes.fill(0);
+      const recoveryCommand = `node brave-cli.mjs receive-open "${stagedPath}" --key "${secPath || "<key.sec>"}" --out ./received`;
+      throw new CliError(
+        `Envelope contains ${fileList.length} file(s) but no output directory (--out / outDir) was provided. Encrypted vault preserved at ${stagedPath} (mode 0600, zero plaintext on disk). Extract locally with: ${recoveryCommand}`,
+        2,
+        {
+          stagedCiphertextPath: stagedPath,
+          burned,
+          filesCount: fileList.length,
+          savedFilesCount: 0,
+          files: fileList,
+          ciphertextSha256: ctSha,
+          sealCode: formatSealCode(ctSha),
+          recoveryCommand,
+        }
+      );
+    }
+
+    let files;
+    let savedNotePath = null;
+    try {
+      files = writeExtractedFiles(env.files, outDir, reserved);
+      if (absNote) {
+        fs.mkdirSync(path.dirname(absNote), { recursive: true });
+        writeNewFile(absNote, typeof env.note === "string" ? env.note : "");
+        savedNotePath = absNote;
+      }
+    } catch (diskErr) {
+      if (u) {
+        const stagedPath = stageEncryptedCiphertext(ctBytes, ".pivault", id, stageDir);
+        for (const f of env.files) f.bytes.fill(0);
+        const recoveryCommand = `node brave-cli.mjs receive-open "${stagedPath}" --key "${secPath || "<key.sec>"}" --out ./recovered`;
+        throw new CliError(
+          `Disk write failed after claiming (${diskErr.message}). Encrypted vault preserved at ${stagedPath} (mode 0600, zero plaintext on disk). Recover with: ${recoveryCommand}`,
+          5,
+          { stagedCiphertextPath: stagedPath, burned, ciphertextSha256: ctSha, recoveryCommand }
+        );
+      }
+      throw diskErr;
+    }
     for (const f of env.files) f.bytes.fill(0);
-    const ctSha = sha256Hex(ctBytes);
+    const savedFilesCount = files.filter((f) => Boolean(f.savedPath)).length;
+    const savedBytesTotal = files.reduce((a, f) => a + (f.savedPath ? f.size : 0), 0);
     return {
       ok: true,
       note: env.note,
       files: files.map((f) => ({ ...f, ...(f.savedPath ? { path: f.savedPath } : {}) })),
+      filesCount: files.length,
+      savedFilesCount,
+      savedBytesTotal,
+      ...(savedNotePath ? { savedNotePath } : {}),
       burned,
       protocolVersion: dec.protocolVersion,
       suite: "0x" + (dec.suiteId || u16LE(ctBytes, 10)).toString(16).padStart(4, "0"),
@@ -1162,20 +1491,57 @@ export async function opVerifyRelease({ url = null, dns = false, dnsHost = null,
       if (roots.size !== 1) {
         report.ok = false;
         const reason = `Split-view DNS mismatch across DoH resolvers: ${Array.from(roots).join(", ")}`;
-        report.anchors.dns = { ok: false, dnsHost: targetHost, reason, resolvers };
-        report.mismatches.push(reason);
-      } else if (!resolvers.every(r => r.status === 0 && r.dnssecValidatedAD && r.records.length === 1)) {
-        const allCleanSingle = resolvers.every(r => r.status === 0 && r.records.length === 1);
-        const reason = allCleanSingle
-          ? "The release hashes match. DNS authentication is unconfirmed."
-          : "DNSSEC unconfirmed. Both resolvers must authenticate one matching release record.";
-        report.ok = false;
-        report.anchors.dns = { ok: false, dnsHost: targetHost, reason, resolvers };
+        report.anchors.dns = { ok: false, state: "mismatch", dnsHost: targetHost, reason, resolvers };
         report.mismatches.push(reason);
       } else {
         const rec = found[0].records[0];
-        report.anchors.dns = { ok: true, dnsHost: targetHost, record: rec, dnssecValidatedAny: found.some((r) => r.dnssecValidatedAD), dnssecValidatedAll: found.every((r) => r.dnssecValidatedAD), resolvers };
-        anchors.push({ name: `dns(${targetHost})`, sha256: rec.sha256 });
+        const adAll = resolvers.every((r) => r.dnssecValidatedAD);
+        const allCleanSingle = resolvers.every((r) => r.status === 0 && r.records.length === 1);
+        const refMismatches = anchors.filter((a) => a.sha256 !== rec.sha256);
+        if (refMismatches.length > 0) {
+          report.ok = false;
+          const reason = `OUT-OF-BAND RELEASE ROOT MISMATCH: dns(${targetHost})=${rec.sha256} vs ${anchors.map((a) => `${a.name}=${a.sha256}`).join(", ")}${adAll ? "" : " (DNS authentication unconfirmed)"}`;
+          report.anchors.dns = {
+            ok: false,
+            state: "mismatch",
+            dnsHost: targetHost,
+            record: rec,
+            dnssecValidatedAny: found.some((r) => r.dnssecValidatedAD),
+            dnssecValidatedAll: adAll,
+            reason,
+            resolvers,
+          };
+          report.mismatches.push(reason);
+        } else if (!resolvers.every((r) => r.status === 0 && r.dnssecValidatedAD && r.records.length === 1)) {
+          const reason = allCleanSingle
+            ? (anchors.length > 0
+                ? "The release hashes match. DNS authentication is unconfirmed."
+                : "Resolvers returned matching DNS records, but DNS authentication is unconfirmed.")
+            : "DNSSEC unconfirmed. Both resolvers must authenticate one matching release record.";
+          report.ok = false;
+          report.anchors.dns = {
+            ok: false,
+            state: "unconfirmed",
+            dnsHost: targetHost,
+            record: rec,
+            dnssecValidatedAny: found.some((r) => r.dnssecValidatedAD),
+            dnssecValidatedAll: adAll,
+            reason,
+            resolvers,
+          };
+          report.mismatches.push(reason);
+        } else {
+          report.anchors.dns = {
+            ok: true,
+            state: "verified",
+            dnsHost: targetHost,
+            record: rec,
+            dnssecValidatedAny: found.some((r) => r.dnssecValidatedAD),
+            dnssecValidatedAll: adAll,
+            resolvers,
+          };
+          anchors.push({ name: `dns(${targetHost})`, sha256: rec.sha256 });
+        }
       }
     }
   }
@@ -1528,11 +1894,39 @@ export function createLocalServer({ dataDir = null } = {}) {
   }
 
   const REMOTE_TOOLS = [
-    { name: "check_envelope", description: "Non-destructively inspect envelope metadata (/meta). Never burns.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
-    { name: "get_recipient_pubkey", description: "Fetch validated 14,007-byte PIVPUB01 recipient public key (/to/<id>).", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
-    { name: "get_integrity_manifest", description: "Return deterministic SHA-256 integrity manifest.", inputSchema: { type: "object", properties: {} } },
-    { name: "get_agent_protocol", description: "Return exact BNE2/PIVAULT1 protocol docs.", inputSchema: { type: "object", properties: { format: { type: "string", enum: ["markdown", "skill", "openapi"] } } } },
+    {
+      name: "check_envelope",
+      description: "Non-destructively inspect envelope metadata (/meta) using ONLY its opaque envelope ID. Never burns. Full URLs and #fragment keys are rejected.",
+      inputSchema: {
+        type: "object",
+        properties: { id: { type: "string", pattern: "^[A-Za-z0-9_-]{12,64}$", description: "Opaque envelope ID ONLY (12-64 base64url chars, extracted locally)." } },
+        required: ["id"],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "get_recipient_pubkey",
+      description: "Fetch a validated PIVPUB02 (35,613-byte, 5-Family Sovereign default) or PIVPUB01 (14,007-byte, 3-Family) recipient public key using ONLY its opaque ID.",
+      inputSchema: {
+        type: "object",
+        properties: { id: { type: "string", pattern: "^[A-Za-z0-9_-]{12,64}$", description: "Opaque public key ID ONLY (12-64 base64url chars, extracted locally)." } },
+        required: ["id"],
+        additionalProperties: false,
+      },
+    },
+    { name: "get_integrity_manifest", description: "Return deterministic SHA-256 integrity manifest.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+    { name: "get_agent_protocol", description: "Return exact BNE2/PIVAULT2 protocol docs.", inputSchema: { type: "object", properties: { format: { type: "string", enum: ["markdown", "skill", "openapi"] } }, additionalProperties: false } },
   ];
+
+  function validateRemoteOpaqueId(raw) {
+    if (typeof raw !== "string") return { ok: false, error: "Expected opaque ID string (12-64 base64url chars)." };
+    const s = raw.trim();
+    if (s.includes("://") || s.includes("#") || s.includes("/") || s.includes("?")) {
+      return { ok: false, error: "Full URLs, paths, query strings, and #fragment unlock keys must never be sent remotely. Extract only the opaque ID locally first." };
+    }
+    if (!ID_RE.test(s)) return { ok: false, error: "Invalid opaque ID (expected 12-64 base64url chars)." };
+    return { ok: true, id: s };
+  }
 
   function isPlainObj(v) {
     return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -1594,15 +1988,17 @@ export function createLocalServer({ dataDir = null } = {}) {
           },
         });
       if (name === "check_envelope") {
-        const bid = extractId(args.id, "s");
-        if (!bid) return wrap({ error: "Invalid id" }, true);
+        const parsedId = validateRemoteOpaqueId(args.id);
+        if (!parsedId.ok) return sendJson(res, 400, { jsonrpc: "2.0", id, error: { code: -32602, message: parsedId.error } });
+        const bid = parsedId.id;
         const rec = getBlobRec(bid);
         if (!rec) return wrap({ exists: false, id: bid });
         return wrap({ exists: true, id: rec.id, burnAfterRead: rec.burnAfterRead, expiresAt: rec.expiresAt, sizeBytes: rec.sizeBytes, ciphertextSha256: rec.ciphertextSha256, sealCode: formatSealCode(rec.ciphertextSha256) });
       }
       if (name === "get_recipient_pubkey") {
-        const pid = extractId(args.id, "to");
-        if (!pid) return wrap({ error: "Invalid pubkey id" }, true);
+        const parsedId = validateRemoteOpaqueId(args.id);
+        if (!parsedId.ok) return sendJson(res, 400, { jsonrpc: "2.0", id, error: { code: -32602, message: parsedId.error } });
+        const pid = parsedId.id;
         const rec = getPubkeyRec(pid);
         if (!rec) return wrap({ exists: false, id: pid }, true);
         return wrap({ exists: true, id: rec.id, label: rec.label, bytes: rec.bytes.byteLength, pubSha256: rec.pubSha256, sealCode: formatSealCode(rec.pubSha256), expiresAt: rec.expiresAt, pivpubBase64: Buffer.from(rec.bytes).toString("base64") });
@@ -2106,7 +2502,7 @@ const LOCAL_MCP_TOOLS = [
   },
   {
     name: "create_pq_identity",
-    description: "Generate a local X25519 + NIST FIPS 203 ML-KEM-1024 + pi-HQC-256 keypair and paper seed, optionally publishing ONLY the 14,007 B PIVPUB01 public key to create a /to/<id> receive link.",
+    description: "Generate a local 5-Family Sovereign post-quantum keypair (default: 35,613 B PIVPUB02 with X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344-SHAKE; or 14,007 B PIVPUB01 for 3fam) and paper seed, optionally publishing ONLY the public key to create a /to/<id> receive link.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2279,9 +2675,9 @@ export function runMcpServer({ server = DEFAULT_SERVER, input = process.stdin, o
   }
 
   function formatDecryptedForMcp(r, { writeNoteToPath = null, noEcho = false, allowMimeTypes = null } = {}) {
-    let savedNotePath = null;
+    let savedNotePath = r.savedNotePath || null;
     const noteText = typeof r.note === "string" ? r.note : "";
-    if (writeNoteToPath) {
+    if (writeNoteToPath && !savedNotePath) {
       savedNotePath = path.resolve(String(writeNoteToPath));
       fs.mkdirSync(path.dirname(savedNotePath), { recursive: true });
       writeNewFile(savedNotePath, noteText);
@@ -2374,10 +2770,12 @@ export function runMcpServer({ server = DEFAULT_SERVER, input = process.stdin, o
       const name = params.name;
       const a = params.arguments || {};
       try {
-        if (a.writeNoteToPath && ["claim_secret", "open_pivault", "open_offline_html", "pq_open_offline"].includes(name)) {
-          const dest = path.resolve(String(a.writeNoteToPath));
-          if (fs.existsSync(dest)) throw new CliError("Choose a new note destination before opening", 2);
-          fs.mkdirSync(path.dirname(dest), { recursive: true });
+        if (["claim_secret", "open_pivault", "open_offline_html", "pq_open_offline"].includes(name)) {
+          validateOutputDestinations({
+            outDir: a.outDir !== undefined && a.outDir !== null ? a.outDir : null,
+            writeNoteToPath: a.writeNoteToPath !== undefined && a.writeNoteToPath !== null ? a.writeNoteToPath : null,
+            noEcho: Boolean(a.noEcho),
+          });
         }
         if (name === "seal_secret") {
           if (a.mode != null && !["burn", "24h", "7d"].includes(a.mode)) {
@@ -2387,7 +2785,14 @@ export function runMcpServer({ server = DEFAULT_SERVER, input = process.stdin, o
           return okTool(id, r);
         }
         if (name === "claim_secret") {
-          const r = await opOpenSymmetric({ target: a.url, passphrase: a.passphrase || "", expectSigner: a.expectSigner || "", outDir: a.outDir || null });
+          const r = await opOpenSymmetric({
+            target: a.url,
+            passphrase: a.passphrase || "",
+            expectSigner: a.expectSigner || "",
+            outDir: a.outDir || null,
+            writeNoteToPath: a.writeNoteToPath || null,
+            noEcho: Boolean(a.noEcho),
+          });
           return okUntrustedTool(id, formatDecryptedForMcp(r, { writeNoteToPath: a.writeNoteToPath || null, noEcho: Boolean(a.noEcho), allowMimeTypes: a.allowMimeTypes || null }));
         }
         if (name === "create_offline_envelope") {
@@ -2424,7 +2829,17 @@ export function runMcpServer({ server = DEFAULT_SERVER, input = process.stdin, o
           return okTool(id, r);
         }
         if (name === "open_pivault") {
-          const r = await opPqOpen({ target: a.target, secPath: a.secPath || null, paperKey: a.paperKey || null, secPassphrase: a.secPassphrase || "", pskPassphrase: a.pskPassphrase || "", expectSigner: a.expectSigner || "", outDir: a.outDir || null });
+          const r = await opPqOpen({
+            target: a.target,
+            secPath: a.secPath || null,
+            paperKey: a.paperKey || null,
+            secPassphrase: a.secPassphrase || "",
+            pskPassphrase: a.pskPassphrase || "",
+            expectSigner: a.expectSigner || "",
+            outDir: a.outDir || null,
+            writeNoteToPath: a.writeNoteToPath || null,
+            noEcho: Boolean(a.noEcho),
+          });
           return okUntrustedTool(id, formatDecryptedForMcp(r, { writeNoteToPath: a.writeNoteToPath || null, noEcho: Boolean(a.noEcho), allowMimeTypes: a.allowMimeTypes || null }));
         }
         if (name === "inspect_envelope") {
@@ -2460,6 +2875,8 @@ export function runMcpServer({ server = DEFAULT_SERVER, input = process.stdin, o
             passphrase: a.secret,
             key: a.secret,
             outDir: a.outDir || null,
+            writeNoteToPath: a.writeNoteToPath || null,
+            noEcho: Boolean(a.noEcho),
           });
           return okUntrustedTool(id, formatDecryptedForMcp(r, { writeNoteToPath: a.writeNoteToPath || null, noEcho: Boolean(a.noEcho), allowMimeTypes: a.allowMimeTypes || null }));
         }
@@ -2496,6 +2913,8 @@ export function runMcpServer({ server = DEFAULT_SERVER, input = process.stdin, o
             secPassphrase: a.secPassphrase || "",
             pskPassphrase: a.psk || a.pskPassphrase || "",
             outDir: a.outDir || null,
+            writeNoteToPath: a.writeNoteToPath || null,
+            noEcho: Boolean(a.noEcho),
           });
           return okUntrustedTool(id, formatDecryptedForMcp(r, { writeNoteToPath: a.writeNoteToPath || null, noEcho: Boolean(a.noEcho), allowMimeTypes: a.allowMimeTypes || null }));
         }
@@ -2505,7 +2924,8 @@ export function runMcpServer({ server = DEFAULT_SERVER, input = process.stdin, o
         }
         writeMsg({ jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool: ${name}` } });
       } catch (e) {
-        okTool(id, { error: e instanceof Error ? e.message : String(e) }, true);
+        const extra = e && typeof e === "object" && e.details ? e.details : {};
+        okTool(id, { ok: false, error: e instanceof Error ? e.message : String(e), ...extra }, true);
       }
       return;
     }
@@ -2566,14 +2986,118 @@ export function runMcpServer({ server = DEFAULT_SERVER, input = process.stdin, o
 // Argument Parsing & CLI Entrypoint
 // ---------------------------------------------------------------------------
 
+const CMD_SPECS = {
+  seal: {
+    booleans: new Set(["burn", "24h", "7d", "json", "no-qr", "dual", "no-dual", "help", "h"]),
+    values: new Set(["note", "file", "pass", "kdf", "profile", "offline", "server"]),
+    optValues: new Set(["sign", "sign-pq"]),
+    maxPos: 0,
+  },
+  open: {
+    booleans: new Set(["json", "help", "h"]),
+    values: new Set(["pass", "key", "secret", "expect-signer", "out", "out-dir", "note-out", "stage-dir"]),
+    optValues: new Set(),
+    maxPos: 1,
+  },
+  inspect: {
+    booleans: new Set(["json", "help", "h"]),
+    values: new Set(["server"]),
+    optValues: new Set(),
+    maxPos: 1,
+  },
+  "inspect-file": {
+    booleans: new Set(["json", "help", "h"]),
+    values: new Set(),
+    optValues: new Set(),
+    maxPos: 1,
+  },
+  burn: {
+    booleans: new Set(["json", "help", "h"]),
+    values: new Set(["token", "server"]),
+    optValues: new Set(),
+    maxPos: 1,
+  },
+  split: {
+    booleans: new Set(["otp", "json", "help", "h"]),
+    values: new Set(["k", "n", "kind"]),
+    optValues: new Set(),
+    maxPos: 1,
+  },
+  combine: {
+    booleans: new Set(["json", "help", "h"]),
+    values: new Set(["kind"]),
+    optValues: new Set(),
+    maxPos: Infinity,
+  },
+  "sign-keygen": {
+    booleans: new Set(["pq", "json", "help", "h"]),
+    values: new Set(["out", "label"]),
+    optValues: new Set(),
+    maxPos: 0,
+  },
+  "receive-init": {
+    booleans: new Set(["publish", "json", "help", "h"]),
+    values: new Set(["out", "pub", "pass", "kdf", "profile", "suite", "label", "server"]),
+    optValues: new Set(),
+    maxPos: 0,
+  },
+  "pq-keygen": {
+    booleans: new Set(["publish", "json", "help", "h"]),
+    values: new Set(["out", "pub", "pass", "kdf", "profile", "suite", "label", "server"]),
+    optValues: new Set(),
+    maxPos: 0,
+  },
+  "receive-send": {
+    booleans: new Set(["burn", "24h", "7d", "json", "no-qr", "legacy-v1", "upload", "help", "h"]),
+    values: new Set(["note", "file", "pass", "kdf", "profile", "out", "server"]),
+    optValues: new Set(["sign", "sign-pq"]),
+    maxPos: 1,
+  },
+  "pq-seal": {
+    booleans: new Set(["burn", "24h", "7d", "json", "no-qr", "legacy-v1", "upload", "help", "h"]),
+    values: new Set(["note", "file", "pass", "kdf", "profile", "out", "server"]),
+    optValues: new Set(["sign", "sign-pq"]),
+    maxPos: 1,
+  },
+  "receive-open": {
+    booleans: new Set(["json", "help", "h"]),
+    values: new Set(["key", "key-pass", "pass", "expect-signer", "out", "out-dir", "note-out", "stage-dir"]),
+    optValues: new Set(),
+    maxPos: 1,
+  },
+  "pq-open": {
+    booleans: new Set(["json", "help", "h"]),
+    values: new Set(["key", "key-pass", "pass", "expect-signer", "out", "out-dir", "note-out", "stage-dir"]),
+    optValues: new Set(),
+    maxPos: 1,
+  },
+  "verify-release": {
+    booleans: new Set(["dns", "check-assets", "json", "help", "h"]),
+    values: new Set(["url", "dns-host", "github", "tag", "manifest", "integrity"]),
+    optValues: new Set(),
+    maxPos: 0,
+  },
+  serve: {
+    booleans: new Set(["help", "h"]),
+    values: new Set(["host", "port", "data-dir"]),
+    optValues: new Set(),
+    maxPos: 0,
+  },
+  mcp: {
+    booleans: new Set(["help", "h"]),
+    values: new Set(["server"]),
+    optValues: new Set(),
+    maxPos: 0,
+  },
+};
+
 function parseArgs(argv, cmd) {
+  const spec = CMD_SPECS[cmd];
+  if (!spec) {
+    throw new CliError(`Unknown command: ${cmd}. Run with --help for usage.`, 2);
+  }
   const symmetric = cmd === "seal";
   const recipient = cmd === "receive-send" || cmd === "pq-seal";
-  const allowedSealOptions = new Set([
-    "note", "file", "burn", "24h", "7d", "pass", "kdf", "profile", "sign", "sign-pq",
-    "server", "json", "no-qr", "help", "h",
-    ...(symmetric ? ["offline", "dual", "no-dual"] : ["legacy-v1", "out", "upload"]),
-  ]);
   function requiredValue(flag, v) {
     if (v == null || (v === "" && flag !== "--note") || /^--[a-z0-9][a-z0-9-]*(?:=.*)?$/i.test(v) || v === "-f" || v === "-h") {
       throw new CliError("A value is required after " + flag, 2);
@@ -2582,42 +3106,57 @@ function parseArgs(argv, cmd) {
   }
   const pos = [];
   const flags = { file: [] };
+  let afterDoubleDash = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (afterDoubleDash) {
+      pos.push(a);
+      continue;
+    }
+    if (a === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (a === "-h" || a === "--help") {
+      flags.help = true;
+      continue;
+    }
     if (a === "--file" || a === "-f") {
+      if (!spec.values.has("file")) {
+        throw new CliError(`Unknown option for ${cmd}: ${a}. See --help`, 2);
+      }
       flags.file.push(requiredValue(a, argv[++i]));
       // Finder passes all selected paths after a single --file.
       while ((symmetric || (recipient && pos.length)) && argv[i + 1] && !argv[i + 1].startsWith("-")) {
         flags.file.push(argv[++i]);
       }
+      continue;
     }
-    else if (a === "--sign") {
-      const next = argv[i + 1];
-      if (next && !next.startsWith("-")) { flags.sign = argv[++i]; }
-      else { flags.sign = true; }
-    }
-    else if (a === "--sign-pq") {
-      const next = argv[i + 1];
-      if (next && !next.startsWith("-")) { flags["sign-pq"] = argv[++i]; }
-      else { flags["sign-pq"] = true; }
-    }
-    else if (a === "--burn" || a === "--24h" || a === "--7d" || a === "--json" || a === "--no-qr" || a === "--publish" || a === "--upload" || a === "--dns" || a === "--check-assets" || a === "--legacy-v1" || a === "--dual" || a === "--no-dual" || a === "--pq" || a === "--otp" || a === "--help" || a === "-h") {
-      flags[a.replace(/^-+/, "")] = true;
-    } else if (a.startsWith("--")) {
+    if (a.startsWith("--")) {
       const key = a.slice(2);
-      if ((symmetric || recipient) && !allowedSealOptions.has(key)) {
-        throw new CliError("Unknown sealing option. See --help", 2);
+      if (spec.booleans.has(key)) {
+        flags[key] = true;
+        continue;
       }
-      const needsValue = symmetric || recipient || cmd === "receive-init" || cmd === "pq-keygen" || ((cmd === "split" || cmd === "combine") && key === "kind");
-      flags[key] = needsValue ? requiredValue(a, argv[++i]) : argv[++i];
-    } else {
-      pos.push(a);
+      if (spec.optValues.has(key)) {
+        const next = argv[i + 1];
+        if (next && !next.startsWith("-")) { flags[key] = argv[++i]; }
+        else { flags[key] = true; }
+        continue;
+      }
+      if (spec.values.has(key)) {
+        flags[key] = requiredValue(a, argv[++i]);
+        continue;
+      }
+      throw new CliError(`Unknown option for ${cmd}: ${a}. See --help`, 2);
     }
+    if (a.startsWith("-") && a.length > 1) {
+      throw new CliError(`Unknown option for ${cmd}: ${a}. See --help`, 2);
+    }
+    pos.push(a);
   }
-  if (symmetric || recipient) {
-    if (pos.length > (recipient ? 1 : 0) || Object.keys(flags).some((key) => !allowedSealOptions.has(key))) {
-      throw new CliError("Unexpected sealing arguments. See --help", 2);
-    }
+  if (!flags.help && pos.length > spec.maxPos) {
+    throw new CliError(`Unexpected positional argument for ${cmd}: ${pos[spec.maxPos]}. See --help`, 2);
   }
   return { pos, flags };
 }
@@ -2680,14 +3219,24 @@ export async function cliMain(argv = process.argv.slice(2)) {
     const target = pos[0];
     if (!target) throw new CliError("Usage: brave-cli.mjs open <url-or-file>", 2);
     const sec = flags.secret || "";
-    const res = await opOpenSymmetric({ target, passphrase: flags.pass || sec, key: flags.key || sec, expectSigner: flags["expect-signer"] || "", outDir: flags["out-dir"] || flags.out || null });
+    const res = await opOpenSymmetric({
+      target,
+      passphrase: flags.pass || sec,
+      key: flags.key || sec,
+      expectSigner: flags["expect-signer"] || "",
+      outDir: flags["out-dir"] || flags.out || null,
+      writeNoteToPath: flags["note-out"] || null,
+      stageDir: flags["stage-dir"] || null,
+    });
     if (flags.json) { process.stdout.write(JSON.stringify(res, null, 2) + "\n"); return 0; }
     if (res.verifiedSender?.verified) process.stderr.write(`VERIFIED SENDER (Ed25519): ${res.verifiedSender.safetyWords} (${res.verifiedSender.fpHex.slice(0, 16)})\n`);
-    if (res.note) process.stdout.write(res.note + (res.note.endsWith("\n") ? "" : "\n"));
+    if (res.note && !res.savedNotePath) process.stdout.write(res.note + (res.note.endsWith("\n") ? "" : "\n"));
+    if (res.savedNotePath) process.stderr.write(`NOTE SAVED: ${res.savedNotePath}\n`);
     if (res.files.length) {
       for (const f of res.files) {
         process.stderr.write(`FILE: ${f.name} (${f.size} B)${f.savedPath ? ` -> ${f.savedPath}` : " (pass --out <dir> to extract)"}\n`);
       }
+      process.stderr.write(`SAVED: ${res.savedFilesCount}/${res.filesCount} file(s), ${res.savedBytesTotal} B total\n`);
     }
     return 0;
   }
@@ -2801,14 +3350,25 @@ export async function cliMain(argv = process.argv.slice(2)) {
   if (cmd === "pq-open" || cmd === "receive-open") {
     const target = pos[0];
     if (!target) throw new CliError("Usage: brave-cli.mjs receive-open <pivault-or-url> --key <sec-or-paper>", 2);
-    const res = await opPqOpen({ target, secPath: flags.key || null, secPassphrase: flags["key-pass"] || "", pskPassphrase: flags.pass || "", expectSigner: flags["expect-signer"] || "", outDir: flags.out || null });
+    const res = await opPqOpen({
+      target,
+      secPath: flags.key || null,
+      secPassphrase: flags["key-pass"] || "",
+      pskPassphrase: flags.pass || "",
+      expectSigner: flags["expect-signer"] || "",
+      outDir: flags["out-dir"] || flags.out || null,
+      writeNoteToPath: flags["note-out"] || null,
+      stageDir: flags["stage-dir"] || null,
+    });
     if (flags.json) { process.stdout.write(JSON.stringify(res, null, 2) + "\n"); return 0; }
     if (res.verifiedSender?.verified) process.stderr.write(`VERIFIED SENDER (Ed25519): ${res.verifiedSender.safetyWords}\n`);
-    if (res.note) process.stdout.write(res.note + (res.note.endsWith("\n") ? "" : "\n"));
+    if (res.note && !res.savedNotePath) process.stdout.write(res.note + (res.note.endsWith("\n") ? "" : "\n"));
+    if (res.savedNotePath) process.stderr.write(`NOTE SAVED: ${res.savedNotePath}\n`);
     if (res.files.length) {
       for (const f of res.files) {
         process.stderr.write(`FILE: ${f.name} (${f.size} B)${f.savedPath ? ` -> ${f.savedPath}` : ""}\n`);
       }
+      process.stderr.write(`SAVED: ${res.savedFilesCount}/${res.filesCount} file(s), ${res.savedBytesTotal} B total\n`);
     }
     return 0;
   }
@@ -2843,8 +3403,9 @@ if (isMain) {
   }).catch((err) => {
     const code = classifyCliExitCode(err);
     const msg = err instanceof Error ? err.message : String(err);
+    const extra = err && typeof err === "object" && err.details ? err.details : {};
     if (process.argv.includes("--json")) {
-      process.stderr.write(JSON.stringify({ ok: false, error: msg, exitCode: code }, null, 2) + "\n");
+      process.stderr.write(JSON.stringify({ ok: false, error: msg, exitCode: code, ...extra }, null, 2) + "\n");
     } else {
       process.stderr.write(`Error: ${msg}\n`);
     }
