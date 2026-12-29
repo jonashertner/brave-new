@@ -13,7 +13,7 @@ const onPad=()=>st.room==="send"&&ss.hidden,isP2p=()=>st.mode!=="offline"&&(st.p
 const err=m=>{tx("send-error",m||"");hd("send-error",!m);},hideFb=()=>hd("fallback-box",true);
 const showFb=(m,l)=>{tx("fallback-msg",m);tx("fallback-btn",l);$("fallback-btn").onclick=()=>handleSeal("offline");hd("fallback-box",false);};
 const syncLock=()=>{const lk=busy||loading>0;for(const i of["seal-btn","offline-seal-btn"])if($(i))$(i).disabled=lk;if(!busy)tx("seal-btn-label",loading>0?"Preparing...":st.mode==="offline"?"Save offline .html":isP2p()?"Create direct link":"Seal & copy link");};
-const withLoad=async f=>{loading++;syncLock();try{return await f();}finally{loading--;syncLock();}};
+const withLoad=async f=>{const g=gen;loading++;syncLock();try{return await f();}finally{if(g===gen){loading=Math.max(0,loading-1);syncLock();}}};
 const dropOpen=()=>{try{st.openCleanup?.();}catch{}st.openCleanup=st.openId=null;},dropRecv=()=>{try{st.recvCtrl?.dispose?.();}catch{}st.recvCtrl=st.recvKey=null;};
 const loadV=()=>{if(vc)return;vc=1;const l=D.createElement("link");l.rel="stylesheet";l.href="/views.css";D.head.append(l);};setTimeout(loadV,0);
 (typeof requestIdleCallback==="function"?requestIdleCallback:f=>setTimeout(f,700))(()=>{import("./wasm-accel.js").then(m=>m.initWasmAccel()).catch(()=>{});import("./bne2.js").catch(()=>{});flow().catch(()=>{});});
@@ -63,7 +63,7 @@ syncLock();hideFb();
 const wipeSend=()=>{st.senderCleanup?.();st.senderCleanup=null;st.files.forEach(f=>{if(f.bytes instanceof Uint8Array)f.bytes.fill(0);f.file=null;});st.files=[];if(st.last){for(const k of["ciphertext","keyBytes","rawPlain"])st.last[k]?.fill(0);st.last=null;}};
 const closeDlgs=()=>{for(const i of["wire-proof-dialog","qr-dialog"])if($(i)?.open)try{$(i).close();}catch{}tx("wire-proof-body","");tx("qr-dialog-svg","");};
 function resetToSend(o={}){
-gen++;try{sealAc?.abort();}catch{}sealAc=null;
+gen++;try{sealAc?.abort();}catch{}sealAc=null;busy=cs.inert=false;loading=0;
 wipeSend();closeDlgs();closeMenu();setSealed(false);if(location.pathname!=="/"||location.hash||location.search)history.pushState(null,"","/");
 noteEl.value="";noteEl.rows=5;pi.value="";pi.type="password";pr.textContent="Show";
 hd("pass-row",true);pt.classList.remove("is-on","has-value");sa(pt,"expanded",false);setKdf(1);
@@ -111,7 +111,7 @@ sealAc=typeof AbortController==="function"?new AbortController():null;
 busy=cs.inert=true;syncLock();
 tx("seal-btn-label",p2p?"Creating direct link...":rm==="offline"?"Saving offline file...":pass?"Locking with password...":st.signEnabled?"Signing & sealing...":"Sealing locally...");
 try{return await(await flow()).executeSeal({$,st,note,pass,runMode:rm,p2p,showFb,onNewDrop:st.onNewDrop,signal:sealAc?.signal||null,isStale});}
-catch(e){const m=e?.message||"Could not seal drop.";if(!isStale())err(m);return{ok:false,error:m};}finally{if(g===gen)sealAc=null;busy=cs.inert=false;syncLock();}
+catch(e){const m=e?.message||"Could not seal drop.";if(!isStale())err(m);return{ok:false,error:m};}finally{if(g===gen){sealAc=null;busy=cs.inert=false;syncLock();}}
 }
 on("seal-btn","click",()=>handleSeal());on("offline-seal-btn","click",()=>handleSeal("offline"));
 D.addEventListener("keydown",e=>{

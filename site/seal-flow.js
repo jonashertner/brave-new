@@ -320,7 +320,7 @@ function wireSealedOnce($, st, onNewDrop) {
     if (btn.disabled) return;
     btn.disabled = true;
     btn.textContent = "Withdrawing...";
-    const shareIds = ["copy-sealed-btn", "share-sealed-btn", "cli-toggle-btn", "qr-toggle-btn", "shamir-toggle-btn", "two-ch-quick-btn", "backup-html-btn", "verify-toggle-btn"];
+    const shareIds = ["copy-sealed-btn", "share-sealed-btn", "cli-toggle-btn", "cli-copy-open", "cli-copy-meta", "qr-toggle-btn", "shamir-toggle-btn", "two-ch-quick-btn", "backup-html-btn", "verify-toggle-btn"];
     const prevDisabled = new Map(shareIds.map((id) => [id, Boolean($(id)?.disabled)]));
     for (const id of shareIds) { if ($(id)) $(id).disabled = true; }
     try {
@@ -774,7 +774,7 @@ export async function loadRoomView(kind, ctx) {
     let cleared = false;
     try {
       const c = kind === "p2p"
-        ? await (await import("./p2p.js")).mountP2pReceiver($("open-mount"), id, () => { dropOpen(); toSend(); }, { onOpenAnother: reopenHub })
+        ? await (await import("./p2p.js")).mountP2pReceiver($("open-mount"), id, () => { dropOpen(); toSend(); }, { onClear: () => { cleared = true; clearOpen(); }, onOpenAnother: reopenHub })
         : await (await import("./open.js")).mountOpenView($("open-mount"), id, toSend, { onClear: () => { cleared = true; clearOpen(); }, onOpenAnother: reopenHub });
       if (!isStale() && !cleared && st.openId === k) st.openCleanup = c;
       else if (cleared) clearOpen();

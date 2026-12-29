@@ -1250,9 +1250,11 @@ test("Predeploy 04/07/14: remote MCP rejects URLs/fragments, 503 differentiates 
   const synPub = "SYNTH_PUB_ID_112233445566";
   const synP2p = "SYNTH_P2P_ID_AABBCCDDEEFF";
   assert.equal(redactRoutePath(`/api/v1/blobs/${synBlob}/claim`), "/api/v1/blobs/:id/claim");
+  assert.equal(redactRoutePath(`/api/v1/blobs/SHORT123/extra`), "/api/v1/blobs/:id/extra");
   assert.equal(redactRoutePath(`/api/v1/pubkeys/${synPub}/prekeys/pop`), "/api/v1/pubkeys/:id/prekeys/pop");
   assert.equal(redactRoutePath(`/api/v1/p2p/${synP2p}/answer`), "/api/v1/p2p/:id/answer");
   assert.equal(redactRoutePath(`/s/${synBlob}`), "/s/:id");
+  assert.equal(redactRoutePath(`/s/SYNTH-MARKER-7741/extra`), "/s/:id/extra");
   const redactedErr = redactErrorMessage(`failed on v2/${synBlob} /api/v1/p2p/${synP2p}/offer#k.SECRETKEY123456`);
   assert.equal(redactedErr.includes(synBlob), false);
   assert.equal(redactedErr.includes(synP2p), false);

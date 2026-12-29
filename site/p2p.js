@@ -830,6 +830,7 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
       qrBox.innerHTML = (await import("./qr.js")).renderQrSvg(shareUrl);
       qrToggle.hidden = false;
       qrBox.addEventListener("click", () => {
+        if (!activeShareUrl || cancelled) return;
         const dlg = $("qr-dialog");
         if (!dlg) return;
         $("qr-dialog-svg").innerHTML = qrBox.innerHTML;
@@ -837,6 +838,11 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
         dlg.showModal();
       });
     } catch {}
+    if (isStale?.()) {
+      disableSharing();
+      await teardown(true);
+      return { ok: false, aborted: true, error: "Operation cleared before display." };
+    }
 
     const bar = makeProgressBar();
     const progText = el("span", { class: "caption mono", text: "Link expires in 10 min · Encrypted signaling ready" });
@@ -1138,6 +1144,7 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
 
 export async function mountP2pReceiver(mount, roomId, onNewDrop, options = {}) {
   const onOpenAnother = typeof options.onOpenAnother === "function" ? options.onOpenAnother : null;
+  const onClear = typeof options.onClear === "function" ? options.onClear : null;
   mount.className = "paper-card sealed-card";
   mount.textContent = "";
   mount.append(el("p", { class: "body-muted", text: "Checking direct transfer link..." }));
@@ -1145,6 +1152,7 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop, options = {}) {
   let frag;
   try { frag = parseP2pFragment(location.hash); } catch { frag = { mode: "none" }; }
   if (frag.mode !== "p2p") {
+    onClear?.();
     showP2pMessage(mount, "Missing transfer key.", "Ask the sender for the complete link.", onNewDrop, { onOpenAnother });
     return () => {};
   }
@@ -1182,6 +1190,7 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop, options = {}) {
 
   if (typeof RTCPeerConnection !== "function") {
     cleanup();
+    onClear?.();
     showP2pMessage(
       mount,
       "Direct transfer unavailable in this browser.",
@@ -1236,11 +1245,13 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop, options = {}) {
     }
     if (offerRes.status === 409) {
       cleanup();
+      onClear?.();
       showP2pMessage(mount, "Already claimed.", "Another device already connected to this direct link.", onNewDrop, { onOpenAnother });
       return;
     }
     if (!offerRes.ok) {
       cleanup();
+      onClear?.();
       showP2pMessage(mount, "This link is no longer available.", "The sender closed their tab, cancelled it, or the 10-minute window expired.", onNewDrop, { onOpenAnother });
       return;
     }
@@ -1254,6 +1265,7 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop, options = {}) {
       }
     } catch (e) {
       cleanup();
+      onClear?.();
       showP2pMessage(mount, "Invalid link key.", e?.message || "Could not verify the encrypted connection handshake.", onNewDrop, { onOpenAnother });
       return;
     }

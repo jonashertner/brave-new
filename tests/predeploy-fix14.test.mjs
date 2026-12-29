@@ -969,3 +969,165 @@ test("F12 & F14: mobile CSS invariants, README 12-tool & pubkey alignment, plain
   assert.match(guide, /Service metadata & retention:/);
   assert.equal(guide.includes("Bitwarden"), false, "Unsupported 5-service comparison table must be removed");
 });
+
+// ---------------------------------------------------------------------------
+// Wave 170 independent adversarial audit regressions
+// ---------------------------------------------------------------------------
+
+test("Wave 170 adversarial CLI regressions: symlinked parents, paper-seed redaction, staged .bne2 key+pass, --flag=value, file+note recovery", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brave-w170-cli-"));
+  const srv = await startLocalBraveServer();
+  try {
+    // 1. Symlinked directory parent works cleanly (mirrors macOS /tmp -> /private/tmp)
+    const realTarget = path.join(dir, "real-out");
+    fs.mkdirSync(realTarget);
+    const linkParent = path.join(dir, "link-parent");
+    fs.symlinkSync(realTarget, linkParent);
+    const brokenLink = path.join(dir, "broken-link");
+    fs.symlinkSync(path.join(dir, "does-not-exist"), brokenLink);
+
+    const kSec = path.join(linkParent, "nested", "id.sec");
+    const kPub = path.join(linkParent, "nested", "id.pub");
+    const initOk = runCli(["receive-init", "--out", kSec, "--pub", kPub, "--publish", "--server", srv.url, "--json"]);
+    assert.equal(initOk.status, 0, `receive-init through symlinked parent must succeed: ${initOk.stderr}`);
+    const initJ = JSON.parse(initOk.stdout);
+    assert.ok(fs.existsSync(kSec) && fs.existsSync(kPub));
+
+    // Symlink-aliased --out and --pub rejected before writing
+    const aliasInit = runCli(["receive-init", "--out", path.join(linkParent, "same.sec"), "--pub", path.join(realTarget, "same.sec"), "--json"]);
+    assert.equal(aliasInit.status, 2);
+
+    // 2. Broken symlink, --out="", unknown short flag -z, read-only parent all reject pre-claim (exit 2, 0 claims)
+    const srcFile = path.join(dir, "payload.bin");
+    const srcBytes = Buffer.from("WAVE170_EXACT_BYTES_0123456789");
+    fs.writeFileSync(srcFile, srcBytes);
+    const s1 = runCli(["seal", "--server", srv.url, "--burn", "--note", "hello-note-w170", "--file", srcFile, "--json"]);
+    assert.equal(s1.status, 0, s1.stderr);
+    const d1 = JSON.parse(s1.stdout);
+
+    const roParent = path.join(dir, "ro-parent");
+    fs.mkdirSync(roParent, { mode: 0o555 });
+    for (const bad of [
+      ["open", d1.url, "--out="],
+      ["open", d1.url, "--out", ""],
+      ["open", d1.url, "-z"],
+      ["open", d1.url, "--out", path.join(brokenLink, "sub")],
+      ["open", d1.url, "--out", path.join(roParent, "sub")],
+      ["open", d1.url, "--out", path.join(linkParent, "coll"), "--note-out", path.join(realTarget, "coll", "note.txt")],
+    ]) {
+      const r = runCli([...bad, "--json"]);
+      assert.equal(r.status, 2, `Expected exit 2 for ${bad.join(" ")}, got ${r.status}: ${r.stderr}`);
+    }
+    fs.chmodSync(roParent, 0o755);
+    const stillThere = JSON.parse(runCli(["inspect", d1.url, "--server", srv.url, "--json"]).stdout);
+    assert.equal(stillThere.exists, true, "All invalid preflight attempts must spend zero claims");
+
+    // Simultaneous file + note recovery through symlinked parent
+    const out1 = path.join(linkParent, "extracted");
+    const note1 = path.join(linkParent, "note-saved.txt");
+    const okOpen = runCli(["open", d1.url, "--out", out1, "--note-out", note1, "--json"]);
+    assert.equal(okOpen.status, 0, okOpen.stderr);
+    const okJ = JSON.parse(okOpen.stdout);
+    assert.equal(okJ.savedFilesCount, 1);
+    assert.equal(okJ.savedNotePath, path.resolve(note1));
+    assert.deepEqual(fs.readFileSync(path.join(out1, "payload.bin")), srcBytes);
+    assert.equal(fs.readFileSync(note1, "utf8"), "hello-note-w170");
+
+    // 3. receive-open with raw paper seed missing --out NEVER leaks the paper seed in stderr/JSON
+    const sendPq = runCli(["receive-send", initJ.receiveUrl, "--file", srcFile, "--note", "pq-note", "--upload", "--burn", "--server", srv.url, "--json"]);
+    assert.equal(sendPq.status, 0, sendPq.stderr);
+    const sendPqJ = JSON.parse(sendPq.stdout);
+    const missOutPq = runCli(["receive-open", sendPqJ.url, "--key", initJ.paperKey, "--stage-dir", dir, "--json"]);
+    assert.equal(missOutPq.status, 2);
+    assert.equal(missOutPq.stderr.includes(initJ.paperKey), false, "Paper seed MUST NEVER be echoed into stderr or recoveryCommand");
+    const missJ = JSON.parse(missOutPq.stderr);
+    assert.equal(fs.statSync(missJ.stagedCiphertextPath).mode & 0o777, 0o600);
+    const pqRecOut = path.join(dir, "pq-rec");
+    const pqRec = runCli(["receive-open", missJ.stagedCiphertextPath, "--key", initJ.paperKey, "--out", pqRecOut, "--json"]);
+    assert.equal(pqRec.status, 0, pqRec.stderr);
+    assert.deepEqual(fs.readFileSync(path.join(pqRecOut, "payload.bin")), srcBytes);
+
+    // 4. Staged .bne2 with passphrase rejects --pass alone (even 43-char base64url pass) with exit 2
+    const b64Pass = "A".repeat(43);
+    const sPass = runCli(["seal", "--server", srv.url, "--burn", "--pass", b64Pass, "--file", srcFile, "--json"]);
+    const dPass = JSON.parse(sPass.stdout);
+    const stagedPass = runCli(["open", dPass.url, "--pass", b64Pass, "--stage-dir", dir, "--json"]);
+    assert.equal(stagedPass.status, 2);
+    const stagedPath = JSON.parse(stagedPass.stderr).stagedCiphertextPath;
+    const missingKey = runCli(["open", stagedPath, "--pass", b64Pass, "--out", path.join(dir, "pass-rec"), "--json"]);
+    assert.equal(missingKey.status, 2, "Staged passphrase .bne2 without --key must exit 2");
+    assert.match(missingKey.stderr, /requires both --key and --pass/i);
+    const keyFrag = new URL(dPass.url).hash.replace(/^#p\./, "");
+    const passRec = runCli(["open", stagedPath, "--key", keyFrag, "--pass", b64Pass, "--out", path.join(dir, "pass-rec"), "--json"]);
+    assert.equal(passRec.status, 0, passRec.stderr);
+    assert.deepEqual(fs.readFileSync(path.join(dir, "pass-rec", "payload.bin")), srcBytes);
+  } finally {
+    await srv.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Wave 170 adversarial browser regressions: wipe immediately unlocks hung seal/file-read & P2P 404 clears Open trap", async () => {
+  let resolveSlowUpload;
+  let uploadCount = 0;
+  const tools = new Map();
+  const env = createBrowserEnv({
+    url: "https://brave.new/",
+    fetch: async (url, init = {}) => {
+      const u = String(url);
+      if (u.endsWith("/api/v1/blobs") && init.method === "POST") {
+        uploadCount++;
+        if (uploadCount === 1) {
+          // Intentionally ignore AbortSignal to simulate a non-aborting delayed fetch
+          return await new Promise((resolve) => {
+            resolveSlowUpload = () => resolve(new Response(JSON.stringify({ id: "STALE_AFTER_WIPE_1", deleteToken: "D1" }), { status: 201, headers: { "Content-Type": "application/json" } }));
+          });
+        }
+        return new Response(JSON.stringify({ id: "FRESH_AFTER_WIPE_2", deleteToken: "D2" }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      if (u.endsWith("/offer")) return new Response("{}", { status: 404 });
+      return new Response("{}", { status: 404 });
+    },
+  });
+  env.window.navigator.modelContext = { registerTool: (def) => tools.set(def.name, def) };
+  env.window.RTCPeerConnection = class FakePC extends EventTarget { close() {} };
+  globalThis.RTCPeerConnection = env.window.RTCPeerConnection;
+  try {
+    await import(`../site/app.js?w170=${Date.now()}`);
+    await new Promise((r) => setTimeout(r, 40));
+    const $ = (id) => env.document.getElementById(id);
+
+    // Start hung upload #1
+    const p1 = tools.get("brave_seal_text").execute({ text: "hung-before-wipe", mode: "burn" });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(uploadCount, 1);
+
+    // Wipe while upload #1 is still hanging
+    const wipeRes = await tools.get("brave_wipe").execute({});
+    assert.equal(wipeRes.wiped, true);
+    assert.equal($("composer-state").inert, false, "Wipe MUST immediately un-inert composer");
+    assert.equal($("seal-btn").disabled, false, "Wipe MUST immediately re-enable seal button");
+
+    // Immediately seal a fresh note #2 BEFORE hung upload #1 resolves!
+    const res2 = await tools.get("brave_seal_text").execute({ text: "fresh-after-wipe", mode: "burn" });
+    assert.equal(res2.ok, true, `Fresh seal right after wipe must succeed, got: ${JSON.stringify(res2)}`);
+    assert.equal(res2.id, "FRESH_AFTER_WIPE_2");
+
+    // Now let stale upload #1 finish; it MUST NOT corrupt receipt #2
+    resolveSlowUpload();
+    const res1 = await p1;
+    assert.equal(res1.ok, false);
+    assert.match($("sealed-output").value, /FRESH_AFTER_WIPE_2/);
+
+    // P2P 404 calls onClear so Open -> Send -> Open returns cleanly to Open Hub
+    const p2p = await import("../site/p2p.js");
+    const bne2 = await import("../site/bne2.js");
+    let cleared = false;
+    env.window.location.hash = `#p2p.${bne2.base64UrlEncode(new Uint8Array(32).fill(5))}`;
+    await p2p.mountP2pReceiver($("open-mount"), "P2PGONE123456789", () => {}, { onClear: () => { cleared = true; } });
+    assert.equal(cleared, true, "Terminal P2P 404 MUST invoke onClear so Open tab does not stay trapped");
+  } finally {
+    delete globalThis.RTCPeerConnection;
+    env.restore();
+  }
+});

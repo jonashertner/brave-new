@@ -951,7 +951,7 @@ export async function mountSendTo(mount, pubId) {
             mb.classList.toggle("is-on", mv === val);
             mb.setAttribute("aria-checked", String(mv === val));
           }
-          sealBtn.textContent = selectedMode === "offline" ? "Save offline file" : "Seal & copy link";
+          syncSendLock();
         },
       });
       modeButtons.push([val, b]);

@@ -278,18 +278,51 @@ function safeOutFilename(name) {
   return BNE2.sanitizeFilename(name, "file.bin");
 }
 
+function canonicalPath(p) {
+  const abs = path.resolve(p);
+  const tail = [];
+  let cur = abs;
+  while (true) {
+    try {
+      const real = fs.realpathSync(cur);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch (err) {
+      if (err.code !== "ENOENT") return abs;
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function statFollowingSymlinks(targetPath, label) {
+  try {
+    return fs.statSync(targetPath);
+  } catch (err) {
+    if (err.code === "ENOENT") {
+      try {
+        const lst = fs.lstatSync(targetPath);
+        if (lst.isSymbolicLink()) {
+          throw new CliError(`${label} is a broken symbolic link: ${targetPath}`, 2);
+        }
+      } catch (lerr) {
+        if (lerr instanceof CliError) throw lerr;
+        if (lerr.code !== "ENOENT") {
+          throw new CliError(`${label} cannot be inspected (${lerr.code || lerr.message}): ${targetPath}`, 2);
+        }
+      }
+      return null;
+    }
+    throw new CliError(`${label} cannot be inspected (${err.code || err.message}): ${targetPath}`, 2);
+  }
+}
+
 function validateWritableParent(destPath) {
   const abs = path.resolve(destPath);
   let cur = path.dirname(abs);
   while (true) {
-    let st = null;
-    try {
-      st = fs.lstatSync(cur);
-    } catch (err) {
-      if (err.code !== "ENOENT") {
-        throw new CliError(`Destination path cannot be inspected (${err.code || err.message}): ${cur}`, 2);
-      }
-    }
+    const st = statFollowingSymlinks(cur, "Destination path");
     if (st) {
       if (!st.isDirectory()) {
         throw new CliError(`Destination parent path is blocked by an existing file: ${cur}`, 2);
@@ -314,14 +347,7 @@ function validateOutDir(outDir) {
     throw new CliError("Output directory path cannot be empty", 2);
   }
   const absOut = path.resolve(outDir);
-  let st = null;
-  try {
-    st = fs.lstatSync(absOut);
-  } catch (err) {
-    if (err.code !== "ENOENT") {
-      throw new CliError(`Output directory cannot be inspected (${err.code || err.message}): ${absOut}`, 2);
-    }
-  }
+  const st = statFollowingSymlinks(absOut, "Output directory");
   if (st) {
     if (!st.isDirectory()) {
       throw new CliError(`Output directory path is occupied by an existing file: ${absOut}`, 2);
@@ -353,8 +379,12 @@ function validateOutputDestinations({ outDir = null, writeNoteToPath = null, noE
     }
     validateWritableParent(absNote);
   }
-  if (absOut && absNote && (absNote === absOut || absNote.startsWith(absOut + path.sep))) {
-    throw new CliError(`Choose distinct destinations: writeNoteToPath (${absNote}) must not reside inside outDir (${absOut})`, 2);
+  if (absOut && absNote) {
+    const canonOut = canonicalPath(absOut);
+    const canonNote = canonicalPath(absNote);
+    if (canonNote === canonOut || canonNote.startsWith(canonOut + path.sep)) {
+      throw new CliError(`Choose distinct destinations: writeNoteToPath (${absNote}) must not reside inside outDir (${absOut})`, 2);
+    }
   }
   return { absOut, absNote };
 }
@@ -719,12 +749,26 @@ async function opOpenSymmetric({ target, passphrase = "", key = "", expectSigner
   let pt;
   try {
     if (isRawBne2) {
-      const keyBytes = parseKeyInput(key || passphrase);
-      try {
-        if (hasPass && !passphrase) throw new CliError("This staged envelope requires both --key and --pass", 2);
-        pt = await BNE2.openSymmetric(ct, { keyBytes, passphrase: hasPass ? passphrase : "" });
-      } finally {
-        keyBytes.fill(0);
+      if (hasPass) {
+        if (!key || !passphrase) {
+          throw new CliError("This staged envelope requires both --key and --pass", 2);
+        }
+        const keyBytes = parseKeyInput(key);
+        try {
+          pt = await BNE2.openSymmetric(ct, { keyBytes, passphrase });
+        } finally {
+          keyBytes.fill(0);
+        }
+      } else {
+        if (!key) {
+          throw new CliError("This staged envelope requires --key <link-key>", 2);
+        }
+        const keyBytes = parseKeyInput(key);
+        try {
+          pt = await BNE2.openSymmetric(ct, { keyBytes, passphrase: "" });
+        } finally {
+          keyBytes.fill(0);
+        }
       }
     } else if (hasPass) {
       if (!passphrase) throw new CliError("This offline envelope requires --pass <passphrase>", 2);
@@ -907,7 +951,8 @@ async function opPqKeygen({ outSecPath = null, outPubPath = null, passphrase = "
   kp.secFile.fill(0);
 
   const destinations = [outSecPath, outPubPath].filter(Boolean).map((p) => path.resolve(p));
-  if (new Set(destinations).size !== destinations.length || destinations.some((p) => fs.existsSync(p))) {
+  const canonDestinations = destinations.map((p) => canonicalPath(p));
+  if (new Set(canonDestinations).size !== destinations.length || destinations.some((p) => fs.existsSync(p))) {
     secBytes.fill(0);
     throw new CliError("Choose distinct, unused paths for the recipient keys", 2);
   }
@@ -1199,11 +1244,12 @@ async function opPqOpen({ target, secPath = null, paperKey = null, secPassphrase
       ? await SAFETY_AUTH.verifyEnvelopeAuth(env, { recipientFp: dec.recipientFingerprint || "", expectSigner })
       : null;
 
+    const safeKeyHint = secPath && !/^\s*PIVAULT-SEED-V[12]/i.test(String(secPath)) ? secPath : "<key-or-recovery-seed>";
     if (u && env.files.length > 0 && !outDir) {
       const stagedPath = stageEncryptedCiphertext(ctBytes, ".pivault", id, stageDir);
       const fileList = env.files.map((f) => ({ name: safeOutFilename(f.name), type: f.type, size: f.bytes.byteLength }));
       for (const f of env.files) f.bytes.fill(0);
-      const recoveryCommand = `node brave-cli.mjs receive-open "${stagedPath}" --key "${secPath || "<key.sec>"}" --out ./received`;
+      const recoveryCommand = `node brave-cli.mjs receive-open "${stagedPath}" --key "${safeKeyHint}" --out ./received`;
       throw new CliError(
         `Envelope contains ${fileList.length} file(s) but no output directory (--out / outDir) was provided. Encrypted vault preserved at ${stagedPath} (mode 0600, zero plaintext on disk). Extract locally with: ${recoveryCommand}`,
         2,
@@ -1233,7 +1279,7 @@ async function opPqOpen({ target, secPath = null, paperKey = null, secPassphrase
       if (u) {
         const stagedPath = stageEncryptedCiphertext(ctBytes, ".pivault", id, stageDir);
         for (const f of env.files) f.bytes.fill(0);
-        const recoveryCommand = `node brave-cli.mjs receive-open "${stagedPath}" --key "${secPath || "<key.sec>"}" --out ./recovered`;
+        const recoveryCommand = `node brave-cli.mjs receive-open "${stagedPath}" --key "${safeKeyHint}" --out ./recovered`;
         throw new CliError(
           `Disk write failed after claiming (${diskErr.message}). Encrypted vault preserved at ${stagedPath} (mode 0600, zero plaintext on disk). Recover with: ${recoveryCommand}`,
           5,

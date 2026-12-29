@@ -874,12 +874,12 @@ async function handleBlobMeta(
 export function redactRoutePath(pathname: string): string {
   const clean = String(pathname || "/").split("?")[0]!.split("#")[0]!;
   return clean
-    .replace(/^(\/api\/v1\/blobs\/)[^/]+(\/(?:meta|claim))?$/, "$1:id$2")
-    .replace(/^(\/api\/v1\/p2p\/)[^/]+(\/(?:offer|answer))?$/, "$1:id$2")
+    .replace(/^(\/api\/v1\/blobs\/)[^/]+(\/.*)?$/, "$1:id$2")
+    .replace(/^(\/api\/v1\/p2p\/)[^/]+(\/.*)?$/, "$1:id$2")
     .replace(/^(\/api\/v1\/pubkeys\/)[^/]+(\/.*)?$/, "$1:id$2")
     .replace(/^(\/api\/v1\/inbox\/)[^/]+(\/.*)?$/, "$1:id$2")
-    .replace(/^(\/(?:s|to|p)\/)[^/]+\/?$/, "$1:id")
-    .replace(/\/[A-Za-z0-9_-]{12,}(?=\/|$)/g, "/:redacted");
+    .replace(/^(\/(?:s|to|p)\/)[^/]+(\/.*)?$/, "$1:id$2")
+    .replace(/\/[A-Za-z0-9_%-]{12,}(?=\/|$)/g, "/:redacted");
 }
 
 export function redactErrorMessage(raw: unknown): string {
@@ -1085,7 +1085,11 @@ async function handleDeleteBlob(
   };
   if (delRes.status === 404) {
     if (typeof data.expiredR2Key === "string") {
-      ctx.waitUntil(env.VAULT_BLOBS.delete(data.expiredR2Key).catch(() => {}));
+      ctx.waitUntil(
+        env.VAULT_BLOBS.delete(data.expiredR2Key).catch((err) =>
+          logCleanupFailure("/api/v1/blobs/:id", "expired_delete", err)
+        )
+      );
     }
     return jsonNoStore({ ok: false, error: "Not found" }, 404, rlHeaders);
   }
@@ -1093,7 +1097,11 @@ async function handleDeleteBlob(
     return jsonNoStore({ ok: false, error: data.error || "Invalid delete token" }, 403, rlHeaders);
   }
   await env.VAULT_BLOBS.delete(data.r2Key);
-  ctx.waitUntil(stub.fetch("https://vault-blob.internal/purge", { method: "POST" }).catch(() => {}));
+  ctx.waitUntil(
+    stub.fetch("https://vault-blob.internal/purge", { method: "POST" }).catch((err) =>
+      logCleanupFailure("/api/v1/blobs/:id", "do_purge_after_delete", err)
+    )
+  );
   return jsonNoStore({ ok: true, burned: true }, 200, rlHeaders);
 }
 
@@ -1449,7 +1457,11 @@ async function handlePopPrekey(
   const data = (await res.json()) as Record<string, unknown>;
   if (res.status === 404) {
     if (typeof data.expiredR2Key === "string") {
-      ctx.waitUntil(env.VAULT_BLOBS.delete(data.expiredR2Key).catch(() => {}));
+      ctx.waitUntil(
+        env.VAULT_BLOBS.delete(data.expiredR2Key).catch((err) =>
+          logCleanupFailure("/api/v1/inbox/:id/prekey", "expired_pubkey_delete", err)
+        )
+      );
     }
     return jsonNoStore({ error: "Public key not found" }, 404, rlHeaders);
   }
@@ -1465,7 +1477,11 @@ async function fetchPubkeyRecord(id: string, env: Env, ctx: ExecutionContext) {
   };
   if (metaRes.status === 404 || !data.exists || !data.r2Key) {
     if (typeof data.expiredR2Key === "string") {
-      ctx.waitUntil(env.VAULT_BLOBS.delete(data.expiredR2Key).catch(() => {}));
+      ctx.waitUntil(
+        env.VAULT_BLOBS.delete(data.expiredR2Key).catch((err) =>
+          logCleanupFailure("/api/v1/pubkeys/:id", "expired_pubkey_delete", err)
+        )
+      );
     }
     return { exists: false as const };
   }

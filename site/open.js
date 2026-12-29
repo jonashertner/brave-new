@@ -303,7 +303,7 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
           statusLine.hidden = false;
           return;
         }
-        if (uncertainKind === "503") {
+        if (uncertainKind === "503" && (meta.burnAfterRead || (Number.isInteger(prevRem) && Number.isInteger(nextRem) && nextRem === prevRem))) {
           proceedAfterSafeCheck = true;
         } else {
           statusLine.textContent = "This drop is still available on the server. Click again to download it.";
@@ -326,6 +326,8 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
     }
 
     if (!pendingEnvelope) {
+      claimBtn.disabled = true;
+      claimBtn.textContent = "Checking key...";
       try {
         if (separateCode) {
           frag.keyBytes?.fill(0);
@@ -337,12 +339,19 @@ async function renderOpenView(mount, blobId, onNewDrop, frag, meta, options = {}
           await pqHandle.checkReady();
         }
       } catch (err) {
-        errLine.textContent = separateCode ? "Enter the complete unlock code or link key before opening." : err.message;
-        errLine.hidden = false;
-        if (separateCode) codeInput.focus();
+        if (!closed) {
+          claimBtn.disabled = false;
+          claimBtn.textContent = initialLabel;
+          errLine.textContent = separateCode ? "Enter the complete unlock code or link key before opening." : err.message;
+          errLine.hidden = false;
+          if (separateCode) codeInput.focus();
+        }
         return;
       }
+      if (closed) return;
       if (frag.passphraseRequired && !passInput.value) {
+        claimBtn.disabled = false;
+        claimBtn.textContent = initialLabel;
         errLine.textContent = "Enter the passphrase to unlock this drop.";
         errLine.hidden = false;
         passInput.focus();
