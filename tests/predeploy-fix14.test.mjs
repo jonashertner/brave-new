@@ -949,9 +949,14 @@ test("F12 & F14: mobile CSS invariants, README 12-tool & pubkey alignment, plain
   assert.match(vcss, /\.stage-main\.has-open-menu/);
   assert.match(vcss, /\.method-card a\.inline-link\{white-space:nowrap\}/);
   assert.match(vcss, /@media\(max-width:640px\)\{[\s\S]*\.paper-card\{[^}]*max-height:none;overflow:visible/);
-  // Compact / short window (e.g. 520x580 PWA & 700x500 desktop): seg-capsule switches in-flow so it cannot overlap cards or footer
-  assert.match(vcss, /@media\(max-width:640px\) and \(max-height:700px\)\{[\s\S]*\.seg-capsule\{[^}]*position:static/);
-  assert.match(vcss, /@media\(max-height:680px\) and \(min-width:641px\)\{[\s\S]*\.foot\{[^}]*position:static/);
+  // Narrow screens at ALL heights (320x900, 390x844, 520x580): seg-capsule stays in-flow on topbar row 2 (never position:fixed) so it cannot cover cards or footer
+  const sc = fs.readFileSync(path.join(SITE, "styles.css"), "utf8");
+  assert.doesNotMatch(sc, /\.seg-capsule\{[^}]*position:fixed/);
+  assert.match(vcss, /@media\(max-width:640px\)\{[\s\S]*\.seg-capsule\{[^}]*position:relative/);
+  assert.match(vcss, /@media\(max-height:720px\) and \(min-width:641px\)\{[\s\S]*\.foot\{[^}]*position:static/);
+  // Frosted high-contrast capsules on brand, top-right utility cluster, and footer rows
+  assert.match(vcss, /\.brand,\.top-right\{[^}]*background:var\(--surface\)/);
+  assert.match(vcss, /\.foot-by,\.foot-links-row\{[^}]*background:var\(--surface\)/);
 
   const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
   assert.match(readme, /Send a private note or file\./);

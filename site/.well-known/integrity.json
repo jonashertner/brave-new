@@ -4,18 +4,18 @@
   "files": {
     "/index.html": {
       "bytes": 13772,
-      "sha256": "216eb0ade2c4500ed03d026b0769207b752a1f149b9a8dfc8f6a023e5a4e8c35",
-      "sri": "sha256-IW6wreLEUA7QPQJrB2kge3UqHxSbmo38j2oCPlpOjDU="
+      "sha256": "45e41b0f1e16d7a267281f7df38f21f72108c7cbac02b03e370f4e61e0a58c4a",
+      "sri": "sha256-ReQbDx4W16JnKB99848h9yEIx8usArA+Nw9OYeCljEo="
     },
     "/styles.css": {
-      "bytes": 13916,
-      "sha256": "a7e5a07b33b11a6bd3f74ff308158804b057817280d06311dffc0f4ac91dc6ab",
-      "sri": "sha256-p+WgezOxGmvT90/zCBWIBLBXgXKA0GMR3/wPSskdxqs="
+      "bytes": 13940,
+      "sha256": "672917fbea8fa05a5f39f033a00eafc81da3b81ee713ea64e8fb72921ffc31fe",
+      "sri": "sha256-ZykX++qPoFpfOfAzoA6vyB2juB7nE+pk6Ptykh/8Mf4="
     },
     "/views.css": {
-      "bytes": 28116,
-      "sha256": "10060c23732285afa82892c16e79e0e9c507eb3b6cf73121be3a7e3ce3451b5e",
-      "sri": "sha256-EAYMI3Miha+oKJLBbnng6cUH6zts9zEhvjp+PONFG14="
+      "bytes": 29494,
+      "sha256": "10c4cf9724315a2f000e11983e0cc517865a2f2e3edcfc5d5d6e3bd23d760771",
+      "sri": "sha256-EMTPlyQxWi8ADhGYPgzFF4ZaLy4+3PxdXW470j12B3E="
     },
     "/app.js": {
       "bytes": 17599,
@@ -138,14 +138,14 @@
       "sri": "sha256-h/CaiVwk4OJRiG4+Iuwo0fh6KTill8wCa44Y3Ov40N4="
     },
     "/brave-new-local.html": {
-      "bytes": 605963,
-      "sha256": "e6ce9af47cd1b4d31791cf2fb5e8b113caf5452c50f6a832bbb166c35ca8f746",
-      "sri": "sha256-5s6a9HzRtNMXkc8vteixE8r1RSxQ9qgyu7Fmw1yo90Y="
+      "bytes": 607365,
+      "sha256": "a246084711b5f0de79e74ddd618c77b09df167b59066ae49277d3b595bdc5f53",
+      "sri": "sha256-okYIRxG18N55503dYYx3sJ3xZ7WQZq5JJ307WVvcX1M="
     },
     "/brave-cli.mjs": {
-      "bytes": 3328963,
-      "sha256": "f3e5dbed3423e2246bdb963e13d9331b461bcd529df29f6b13dde8f77423e74e",
-      "sri": "sha256-8+Xb7TQj4iRr25Y+E9kzG0YbzVKd8p9rE93o93Qj504="
+      "bytes": 3331459,
+      "sha256": "246c70e2acd11d9f2ef8a303b78a14a20f9748b4d415622fa9c900b8dd81631e",
+      "sri": "sha256-JGxw4qzRHZ8u+KMDt4oUog+XSLTUFWIvqckAuN2BYx4="
     },
     "/favicon.svg": {
       "bytes": 362,
