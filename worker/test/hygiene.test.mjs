@@ -634,6 +634,9 @@ test("wrangler.jsonc preserves exact Cloudflare production bindings and targeted
       ["VAULT_QUOTA_DO", "VaultQuotaDO"],
     ]
   );
+  assert.equal(cfg.observability?.redact_query_string, true);
+  assert.equal(cfg.observability?.logs?.invocation_logs, false);
+  assert.equal(cfg.observability?.traces?.enabled, false);
   assert.equal(cfg.kv_namespaces[0].binding, "VAULT_ACCOUNTS");
   assert.equal(cfg.kv_namespaces[0].id, "cac1eaa647c741ae9fa1fca829a9fc8f");
   assert.deepEqual(cfg.migrations.map((m) => m.tag), ["v1", "v2"]);

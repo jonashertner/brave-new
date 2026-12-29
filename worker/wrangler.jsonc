@@ -76,15 +76,18 @@
     "MAX_BLOB_BYTES": "62914560"
   },
 
+  // Persist ONLY Worker-emitted redacted console.error JSON events (route templates /:id).
+  // Disable Cloudflare invocation_logs and traces so raw request URLs / opaque IDs are never stored.
   "observability": {
     "enabled": true,
+    "redact_query_string": true,
     "logs": {
       "enabled": true,
-      "head_sampling_rate": 1
+      "head_sampling_rate": 1,
+      "invocation_logs": false
     },
     "traces": {
-      "enabled": true,
-      "head_sampling_rate": 0.1
+      "enabled": false
     }
   }
 }
