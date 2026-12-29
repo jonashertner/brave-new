@@ -19,6 +19,10 @@ function readSite(rel) {
   return fs.readFileSync(path.join(SITE_DIR, rel), "utf8");
 }
 
+function readRoot(rel) {
+  return fs.readFileSync(path.join(ROOT, rel), "utf8");
+}
+
 function wrapEsModule(src, globalName, exportNames) {
   const cleaned = src
     .replace(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm, "")
@@ -105,6 +109,44 @@ const pivault2Src = wrapEsModule(readSite("pivault2.js"), "PIVAULT2", [
   "pivault2Inspect", "pivault2Encrypt", "pivault2Decrypt",
   "isWrappedSecV1OrV2", "wrapSecV2", "unwrapSecV2",
   "isAnyWrappedSec", "containerRequiresPsk",
+]);
+
+const bneStoreSrc = wrapEsModule(readRoot("protocol/bne-store.mjs"), "BNE_STORE", [
+  "HEX64_RE", "REF_NAME_RE", "MAX_CAS_OBJ_BYTES", "MAX_CAS_SNAP_BYTES",
+  "isLoopbackHostname", "assertHttpsOrLoopback",
+  "loadSha3_512", "contentAddressHex", "assertHex64", "assertRefName",
+  "LocalDirStore", "HttpCasStore", "signAwsV4Request", "S3CompatibleStore", "openStore",
+]);
+
+const bneTreeSrc = wrapEsModule(readRoot("protocol/bne-tree.mjs"), "BNE_TREE", [
+  "BNOB_MAGIC", "OBJ_KIND_FILE_CHUNK", "OBJ_KIND_DIR_MANIFEST", "OBJ_KIND_SNAP_META", "OBJ_KIND_FILE_INDEX",
+  "FILE_CHUNK_SIZE", "PADME_MIN_BYTES", "HEX64_RE", "LEASE_ID_RE", "loadTreeDeps", "bytesToHex", "hexToBytes",
+  "b64UrlEncode", "b64UrlDecode", "dualKdf32", "contentAddressHex", "canonicalJson",
+  "assertVaultSegment", "normalizeVaultPath", "splitVaultPath", "joinVaultPath", "parentVaultPath", "baseNameVaultPath",
+  "assertNoSymlinkPath", "writeFileSafeNoFollow",
+  "guessMime", "parseTtlToSeconds", "formatVaultPaperSeed", "parseVaultPaperSeed",
+  "deriveVaultIdentityFromSeed", "serializeVaultKey", "generateVaultKey", "recoverVaultKeyFromShares",
+  "loadVaultKey", "packBnob", "unpackBnob", "sealObject", "openObject", "putFileObject", "getFileObject",
+  "deriveDirKeys", "wrapChildWriteKey", "unwrapChildWriteKey", "writeDirManifest", "readDirManifest",
+  "computeTreeHash", "deriveLeaseProposalKey", "createCommitSnapshot", "verifyAndReadSnapshot",
+  "verifyVaultDag", "vaultLog", "verifyLeaseAuthBlock", "mintLease", "parseAndVerifyLease",
+  "loadWritableTree", "createEmptyDirNode", "persistWritableTree", "applyMutationListToTree",
+  "initVault", "listPath", "treeView", "readFile", "statPath", "searchFiles", "commitVaultMutations",
+  "putFile", "makeDir", "removePath", "movePath", "copyPath", "addLocalPath",
+  "proposeWriteWithLease", "flattenReadableTree", "listProposals", "acceptProposal",
+  "exportSubtreeOffline", "extractOfflineArchive",
+]);
+
+const bneSyncSrc = wrapEsModule(readRoot("protocol/bne-sync.mjs"), "BNE_SYNC", [
+  "buildConflictPath", "computeThreeWayTreeMerge", "syncVault",
+]);
+
+const bneWebDavSrc = wrapEsModule(readRoot("protocol/bne-webdav.mjs"), "BNE_WEBDAV", [
+  "startWebDavMount",
+]);
+
+const vaultCliSrc = wrapEsModule(readRoot("scripts/vault-cli.mjs"), "VAULT_CLI", [
+  "runScopedVaultMcpServer", "runVaultCli",
 ]);
 
 const EMBED_FILES = [
@@ -233,13 +275,32 @@ ${extSrc}
 
 ${pivault2Src}
 
+${bneStoreSrc}
+
+${bneTreeSrc}
+
+${bneSyncSrc}
+
+${bneWebDavSrc}
+
+${vaultCliSrc}
+
 globalThis.__BRAVE_NEW_OFFLINE_ENGINE__ = ENGINE;
+globalThis.__BRAVE_NEW_BNE2__ = BNE2;
 globalThis.__BRAVE_NEW_ARGON2ID__ = ARGON2ID;
 globalThis.__BRAVE_NEW_X448__ = X448;
 globalThis.__BRAVE_NEW_XCHACHA20__ = XCHACHA20;
 globalThis.__BRAVE_NEW_FRODO1344__ = FRODO1344;
 globalThis.__BRAVE_NEW_SLHDSA__ = SLHDSA;
+globalThis.__BRAVE_NEW_SHAMIR__ = SHAMIR;
+globalThis.__BRAVE_NEW_SAFETY_AUTH__ = SAFETY_AUTH;
+globalThis.__BRAVE_NEW_PIVAULT2__ = PIVAULT2;
 globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
+globalThis.__BRAVE_NEW_BNE_STORE__ = BNE_STORE;
+globalThis.__BRAVE_NEW_BNE_TREE__ = BNE_TREE;
+globalThis.__BRAVE_NEW_BNE_SYNC__ = BNE_SYNC;
+globalThis.__BRAVE_NEW_BNE_WEBDAV__ = BNE_WEBDAV;
+globalThis.__BRAVE_NEW_VAULT_CLI__ = VAULT_CLI;
 
 ${coreSrc}
 `;

@@ -143,9 +143,9 @@
       "sri": "sha256-kROE8TS3l0fvnLWTBNzG6gctpGpCpcdPrWX+F7a1/qQ="
     },
     "/brave-cli.mjs": {
-      "bytes": 3350841,
-      "sha256": "c92facaebc991ce5876a169727fd6c5176a1b699a08838d355f1f575cb91f393",
-      "sri": "sha256-yS+srryZHOWHahaXJ/1sUXahtpmgiDjTVfH1dcuR85M="
+      "bytes": 3611626,
+      "sha256": "c4f0e71b060710e71b9041e34a222bfc7ad961aee70dbd243cfec1e63b730e94",
+      "sri": "sha256-xPDnGwYHEOcbkEHjSiIr/HrZYa7nDb0kPP7B5jtzDpQ="
     },
     "/favicon.svg": {
       "bytes": 362,

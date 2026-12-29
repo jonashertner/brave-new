@@ -1777,20 +1777,165 @@ function loadEmbeddedAssets() {
   }
 }
 
-export function createLocalServer({ dataDir = null } = {}) {
+export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
   const siteDir = resolveStaticSiteDir();
   const embedded = siteDir ? null : loadEmbeddedAssets();
   const blobs = new Map();
   const pubkeys = new Map();
   const p2pRooms = new Map();
+  const casObjs = new Map();
+  const casSnaps = new Map();
+  const casHeads = new Map();
+  const casProposals = new Set();
+  const casTokenHash = casToken ? sha256Hex(String(casToken)) : "";
 
   let blobsDir = null;
   let pubkeysDir = null;
+  let casStoreDir = null;
   if (dataDir) {
     blobsDir = path.join(path.resolve(dataDir), "blobs");
     pubkeysDir = path.join(path.resolve(dataDir), "pubkeys");
+    casStoreDir = path.join(path.resolve(dataDir), "cas");
     fs.mkdirSync(blobsDir, { recursive: true });
     fs.mkdirSync(pubkeysDir, { recursive: true });
+    fs.mkdirSync(path.join(casStoreDir, "objects"), { recursive: true });
+    fs.mkdirSync(path.join(casStoreDir, "snaps"), { recursive: true });
+    fs.mkdirSync(path.join(casStoreDir, "heads"), { recursive: true });
+    fs.mkdirSync(path.join(casStoreDir, "proposals"), { recursive: true });
+  }
+
+  const CAS_HEX64_RE = /^[0-9a-f]{64}$/;
+  const CAS_REF_RE = /^[a-z0-9_-]{1,64}$/;
+
+  async function casContentAddressHex(bytes) {
+    const hSha2 = new Uint8Array(await crypto.subtle.digest("SHA-512", bytes));
+    const hSha3 = ENGINE.sha3_512(bytes);
+    let hex = "";
+    for (let i = 0; i < 32; i++) hex += (hSha2[i] ^ hSha3[i]).toString(16).padStart(2, "0");
+    return hex;
+  }
+
+  function checkCasWriteAuth(req) {
+    if (!casTokenHash) return true;
+    const raw = ((/^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || "").trim()) || [])[1] || "").trim();
+    if (!raw) return false;
+    return ctHexEq(sha256Hex(raw), casTokenHash);
+  }
+
+  function casAtomicWrite(filePath, data) {
+    const dir = path.dirname(filePath);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      const st = fs.lstatSync(filePath);
+      if (st.isSymbolicLink() || st.isDirectory()) throw new Error("Unsafe CAS target");
+    } catch (err) {
+      if (!err || err.code !== "ENOENT") throw err;
+    }
+    const tmp = path.join(dir, `.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
+    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+  }
+
+  function casGetObj(id) {
+    if (casStoreDir) {
+      const p = path.join(casStoreDir, "objects", `${id}.obj`);
+      try {
+        const st = fs.lstatSync(p);
+        if (st.isSymbolicLink() || !st.isFile()) return null;
+        return new Uint8Array(fs.readFileSync(p));
+      } catch {
+        return null;
+      }
+    }
+    return casObjs.get(id) || null;
+  }
+
+  function casPutObj(id, bytes) {
+    if (casStoreDir) {
+      const p = path.join(casStoreDir, "objects", `${id}.obj`);
+      if (!fs.existsSync(p)) casAtomicWrite(p, bytes);
+    } else {
+      casObjs.set(id, bytes);
+    }
+  }
+
+  function casListObjs() {
+    const ids = new Set(casObjs.keys());
+    if (casStoreDir) {
+      for (const ent of fs.readdirSync(path.join(casStoreDir, "objects"), { withFileTypes: true })) {
+        if (ent.isFile() && !ent.isSymbolicLink() && ent.name.endsWith(".obj") && CAS_HEX64_RE.test(ent.name.slice(0, -4))) {
+          ids.add(ent.name.slice(0, -4));
+        }
+      }
+    }
+    return [...ids].sort();
+  }
+
+  function casGetSnap(id) {
+    if (casStoreDir) {
+      const p = path.join(casStoreDir, "snaps", `${id}.snap`);
+      try {
+        const st = fs.lstatSync(p);
+        if (st.isSymbolicLink() || !st.isFile()) return null;
+        return new Uint8Array(fs.readFileSync(p));
+      } catch {
+        return null;
+      }
+    }
+    return casSnaps.get(id) || null;
+  }
+
+  function casPutSnap(id, bytes) {
+    if (casStoreDir) {
+      const p = path.join(casStoreDir, "snaps", `${id}.snap`);
+      if (!fs.existsSync(p)) casAtomicWrite(p, bytes);
+    } else {
+      casSnaps.set(id, bytes);
+    }
+  }
+
+  function casListSnaps() {
+    const ids = new Set(casSnaps.keys());
+    if (casStoreDir) {
+      for (const ent of fs.readdirSync(path.join(casStoreDir, "snaps"), { withFileTypes: true })) {
+        if (ent.isFile() && !ent.isSymbolicLink() && ent.name.endsWith(".snap") && CAS_HEX64_RE.test(ent.name.slice(0, -5))) {
+          ids.add(ent.name.slice(0, -5));
+        }
+      }
+    }
+    return [...ids].sort();
+  }
+
+  function casGetHeadsAndProposals() {
+    const heads = {};
+    const proposals = new Set(casProposals);
+    if (casStoreDir) {
+      for (const ent of fs.readdirSync(path.join(casStoreDir, "heads"), { withFileTypes: true })) {
+        if (!ent.isFile() || ent.isSymbolicLink() || !CAS_REF_RE.test(ent.name)) continue;
+        const v = fs.readFileSync(path.join(casStoreDir, "heads", ent.name), "utf8").trim();
+        if (CAS_HEX64_RE.test(v)) heads[ent.name] = v;
+      }
+      for (const ent of fs.readdirSync(path.join(casStoreDir, "proposals"), { withFileTypes: true })) {
+        if (ent.isFile() && !ent.isSymbolicLink() && CAS_HEX64_RE.test(ent.name)) proposals.add(ent.name);
+      }
+    }
+    for (const [k, v] of casHeads.entries()) heads[k] = v;
+    return { heads, proposals: [...proposals].sort() };
+  }
+
+  function casPutHead(ref, snapId) {
+    if (casStoreDir) casAtomicWrite(path.join(casStoreDir, "heads", ref), `${snapId}\n`);
+    else casHeads.set(ref, snapId);
+  }
+
+  function casPutProposal(snapId) {
+    if (casStoreDir) casAtomicWrite(path.join(casStoreDir, "proposals", snapId), `${snapId}\n`);
+    else casProposals.add(snapId);
+  }
+
+  function casDelProposal(snapId) {
+    casProposals.delete(snapId);
+    if (casStoreDir) fs.rmSync(path.join(casStoreDir, "proposals", snapId), { force: true });
   }
 
   function sweepExpired() {
@@ -2451,6 +2596,100 @@ export function createLocalServer({ dataDir = null } = {}) {
         }));
         res.end(headOnly ? undefined : Buffer.from(rec.bytes));
         return;
+      }
+
+      // Zero-knowledge dumb CAS endpoints for brave.fs (/cas/obj/:hash, /cas/snap/:id, /cas/heads)
+      if (pathname.startsWith("/cas/")) {
+        if (!checkCasWriteAuth(req)) return sendJson(res, 401, { error: "Unauthorized CAS request" }, {}, headOnly);
+        if (pathname === "/cas/objs" && (method === "GET" || method === "HEAD")) {
+          return sendJson(res, 200, { objects: casListObjs() }, {}, headOnly);
+        }
+        if (pathname === "/cas/snaps" && (method === "GET" || method === "HEAD")) {
+          return sendJson(res, 200, { snaps: casListSnaps() }, {}, headOnly);
+        }
+        if (pathname === "/cas/heads" && (method === "GET" || method === "HEAD")) {
+          return sendJson(res, 200, casGetHeadsAndProposals(), {}, headOnly);
+        }
+        const mCasObj = /^\/cas\/obj\/([^/]+)$/.exec(pathname);
+        if (mCasObj) {
+          const hash = mCasObj[1];
+          if (!CAS_HEX64_RE.test(hash)) return sendJson(res, 400, { error: "Invalid object hash" }, {}, headOnly);
+          if (method === "GET" || method === "HEAD") {
+            const bytes = casGetObj(hash);
+            if (!bytes) return sendJson(res, 404, { error: "Object not found" }, {}, headOnly);
+            res.writeHead(200, secHeaders({
+              "Content-Type": "application/octet-stream",
+              "Content-Length": String(bytes.byteLength),
+              "Cache-Control": "no-store",
+              ...NO_INDEX_HEADER,
+            }));
+            res.end(headOnly ? undefined : Buffer.from(bytes));
+            return;
+          }
+          if (method === "PUT") {
+            const read = await readBody(req, MAX_BLOB_BYTES);
+            if ("error" in read) return sendJson(res, read.status, { error: read.error });
+            const actual = await casContentAddressHex(read.bytes);
+            if (!ctHexEq(actual, hash)) return sendJson(res, 400, { error: `Content-address hash mismatch: expected ${hash}, got ${actual}` });
+            casPutObj(hash, read.bytes);
+            return sendJson(res, 201, { ok: true, id: hash, bytes: read.bytes.byteLength });
+          }
+          return sendJson(res, 405, { error: "Method not allowed" });
+        }
+        const mCasSnap = /^\/cas\/snap\/([^/]+)$/.exec(pathname);
+        if (mCasSnap) {
+          const id = mCasSnap[1];
+          if (!CAS_HEX64_RE.test(id)) return sendJson(res, 400, { error: "Invalid snapshot id" }, {}, headOnly);
+          if (method === "GET" || method === "HEAD") {
+            const bytes = casGetSnap(id);
+            if (!bytes) return sendJson(res, 404, { error: "Snapshot not found" }, {}, headOnly);
+            res.writeHead(200, secHeaders({
+              "Content-Type": "application/json; charset=utf-8",
+              "Content-Length": String(bytes.byteLength),
+              "Cache-Control": "no-store",
+              ...NO_INDEX_HEADER,
+            }));
+            res.end(headOnly ? undefined : Buffer.from(bytes));
+            return;
+          }
+          if (method === "PUT") {
+            const read = await readBody(req, 4 * 1024 * 1024);
+            if ("error" in read) return sendJson(res, read.status, { error: read.error });
+            const actual = await casContentAddressHex(read.bytes);
+            if (!ctHexEq(actual, id)) return sendJson(res, 400, { error: `Snapshot content-address mismatch: expected ${id}, got ${actual}` });
+            casPutSnap(id, read.bytes);
+            return sendJson(res, 201, { ok: true, id, bytes: read.bytes.byteLength });
+          }
+          return sendJson(res, 405, { error: "Method not allowed" });
+        }
+        const mCasHead = /^\/cas\/heads\/([^/]+)$/.exec(pathname);
+        if (mCasHead) {
+          const ref = mCasHead[1];
+          if (!CAS_REF_RE.test(ref)) return sendJson(res, 400, { error: "Invalid ref name" });
+          if (method !== "PUT") return sendJson(res, 405, { error: "Method not allowed" });
+          const read = await readBody(req, 4096);
+          if ("error" in read) return sendJson(res, read.status, { error: read.error });
+          let parsed;
+          try { parsed = JSON.parse(DEC.decode(read.bytes)); } catch { return sendJson(res, 400, { error: "Invalid JSON" }); }
+          if (!CAS_HEX64_RE.test(String(parsed?.snapId || ""))) return sendJson(res, 400, { error: "Invalid snapId" });
+          casPutHead(ref, parsed.snapId);
+          return sendJson(res, 200, { ok: true, ref, snapId: parsed.snapId });
+        }
+        const mCasProp = /^\/cas\/proposals\/([^/]+)$/.exec(pathname);
+        if (mCasProp) {
+          const id = mCasProp[1];
+          if (!CAS_HEX64_RE.test(id)) return sendJson(res, 400, { error: "Invalid proposal id" });
+          if (method === "PUT") {
+            casPutProposal(id);
+            return sendJson(res, 200, { ok: true, id });
+          }
+          if (method === "DELETE") {
+            casDelProposal(id);
+            return sendJson(res, 200, { ok: true, deleted: id });
+          }
+          return sendJson(res, 405, { error: "Method not allowed" });
+        }
+        return sendJson(res, 404, { error: "CAS endpoint not found" }, {}, headOnly);
       }
 
       if (pathname.startsWith("/api/")) return sendJson(res, 404, { error: "Not found" }, {}, headOnly);
@@ -3125,7 +3364,7 @@ const CMD_SPECS = {
   },
   serve: {
     booleans: new Set(["help", "h"]),
-    values: new Set(["host", "port", "data-dir"]),
+    values: new Set(["host", "port", "data-dir", "cas-token"]),
     optValues: new Set(),
     maxPos: 0,
   },
@@ -3224,7 +3463,9 @@ USAGE:
   node brave-cli.mjs receive-open <pivault-or-url> --key <key.sec-or-paper-seed> [--key-pass pass] [--pass psk] [--expect-signer words-or-fp] [--out dir] [--json]
   (Aliases: pq-keygen = receive-init, pq-seal = receive-send, pq-open = receive-open)
   node brave-cli.mjs verify-release [--url https://brave.new] [--dns] [--dns-host _release.brave.new] [--github jonashertner/brave-new] [--tag v1.0.0] [--manifest RELEASE-MANIFEST.json] [--integrity integrity.json] [--check-assets] [--json]
-  node brave-cli.mjs serve [--host 127.0.0.1] [--port 8787] [--data-dir ./data]
+  node brave-cli.mjs fs <init|add|ls|tree|cat|get|mkdir|rm|mv|log|verify|export-offline|import-offline|recover-key|lease|mount-mcp|proposals|accept-proposal|sync|mount> [...]
+  (Alias: bravefs = fs)
+  node brave-cli.mjs serve [--host 127.0.0.1] [--port 8787] [--data-dir ./data] [--cas-token secret]
   node brave-cli.mjs mcp [--server https://brave.new]
 
 EXIT CODES:
@@ -3237,6 +3478,10 @@ export async function cliMain(argv = process.argv.slice(2)) {
   if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
     printHelp();
     return 0;
+  }
+  if (cmd === "fs" || cmd === "bravefs" || cmd === "vault") {
+    const vcli = globalThis.__BRAVE_NEW_VAULT_CLI__ || (await import("./vault-cli.mjs"));
+    return vcli.runVaultCli(argv.slice(1));
   }
   const { pos, flags } = parseArgs(argv.slice(1), cmd);
   if (flags.help || flags.h) { printHelp(); return 0; }
@@ -3422,11 +3667,11 @@ export async function cliMain(argv = process.argv.slice(2)) {
   if (cmd === "serve") {
     const host = flags.host || "127.0.0.1";
     const port = Number(flags.port || process.env.PORT || 8787);
-    const srv = createLocalServer({ dataDir: flags["data-dir"] || null });
+    const srv = createLocalServer({ dataDir: flags["data-dir"] || null, casToken: flags["cas-token"] || process.env.BRAVE_CAS_TOKEN || "" });
     await new Promise((resolve) => srv.listen(port, host, resolve));
     const addr = srv.address();
     process.stderr.write(`brave.new local server v${VERSION} listening on http://${host}:${addr.port}\n`);
-    process.stderr.write(`  UI + API + /mcp + /llms.txt + /SKILL.md + /api/openapi.json (zero dependencies)\n`);
+    process.stderr.write(`  UI + API + /cas/* + /mcp + /llms.txt + /SKILL.md + /api/openapi.json (zero dependencies)\n`);
     return null; // keeps event loop open
   }
 
