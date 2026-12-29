@@ -21,55 +21,62 @@ export function renderAboutDialog(body) {
   body.append(
     el("p", {
       class: "about-lead",
-      text: "brave.new is a simple way to hand someone a private note or file, like passing a sealed envelope across a table. Your browser locks everything on your own device before anything leaves. No accounts, no installs, no tracking.",
+      text: "brave.new is a free tool for sending and keeping private notes and files, for people and for software. Your browser locks what you write or attach before anything leaves your device. There are no accounts, no ads, and no tracking.",
     }),
     el("section", { class: "about-sec" },
       el("h3", { class: "about-h", text: "Why it exists" }),
       el("p", {
         class: "about-p",
-        text: "Everyday private things (passwords, legal papers, tax records, medical files, family documents) should not sit unencrypted forever in email threads, chat logs, or corporate clouds. Protecting them should not require signing up for accounts, installing apps, or trusting whoever runs the server. Strong, future-proof privacy should feel effortless.",
+        text: "Two changes have made ordinary privacy harder to keep. First, software can now read, search, and connect vast amounts of unencrypted text and files automatically. Drafts, legal papers, medical records, and messages left in email or cloud drives no longer stay private just because no human happens to look at them. Second, better computers, including future quantum computers, may one day break older encryption on copies saved today.",
+      }),
+      el("p", {
+        class: "about-p",
+        text: "At the same time, people are starting to use software assistants for real work with sensitive files. You should not have to choose between keeping your files to yourself and letting your own tools help with them, and you should not have to trust a company's policy to keep your records private. Good privacy should work with plain, open math and stay simple enough to use every day.",
       })
     ),
     el("section", { class: "about-sec" },
-      el("h3", { class: "about-h", text: "Where your files are stored" }),
+      el("h3", { class: "about-h", text: "Where your files go" }),
       el("div", { class: "about-list" },
         el("div", { class: "about-item" },
-          el("strong", { text: "1. Hosted links (Send)" }),
+          el("strong", { text: "1. Standard links (Send)" }),
           el("p", {},
-            "Your browser encrypts your note or file on your device first. Only unreadable encrypted bytes are stored temporarily on Cloudflare's edge storage (R2 and Durable Objects), with no account, no filename, and no unlock key. The key lives strictly after the ",
+            "Your browser locks the note or file on your device first. Only the locked data is kept briefly on Cloudflare's servers, with no account, no filename, and no key. The key stays at the end of your link after ",
             el("code", { text: "#" }),
-            " in your link, which browsers never send to servers. By default, the server deletes the encrypted file right after the first download, when its timer expires, or the instant you withdraw it. To be completely honest about network metadata: Cloudflare still briefly sees your IP address, the approximate padded size bucket, and when a link is opened."
+            ", which browsers do not send to servers. By default, the server deletes the locked file right after the first download, when the timer ends, or as soon as you withdraw the link. Cloudflare still briefly sees your network address, the rough size of the file, and when a link is opened."
           )
         ),
         el("div", { class: "about-item" },
-          el("strong", { text: "2. Save offline (.html / .pivault)" }),
+          el("strong", { text: "2. Offline files" }),
           el("p", {
-            text: "Stored nowhere online. Saved directly onto your own device as a self-contained file with zero network traffic.",
+            text: "Saved straight to your own device as a single file. Nothing goes over the internet, and you can open it years later without any server.",
           })
         ),
         el("div", { class: "about-item" },
-          el("strong", { text: "3. Direct device-to-device (P2P)" }),
+          el("strong", { text: "3. Direct device-to-device" }),
           el("p", {
-            text: "Streamed straight from your browser to the recipient's browser over an encrypted WebRTC tunnel. The server only passes the brief encrypted pairing signal and never touches your file. Honest caveat: WebRTC exposes IP addresses to the connected peer and STUN server.",
+            text: "Sent straight from your browser to the other person's browser. The server only helps the two browsers find each other and never receives the file. Both browsers and the relay server used to connect them can see the network addresses involved.",
           })
         ),
         el("div", { class: "about-item" },
-          el("strong", { text: "4. Receiving address (/to/)" }),
-          el("p", {},
-            "Senders lock files specifically to your public keys and store only the encrypted bytes in a temporary Cloudflare inbox. Only your saved private key file (",
-            el("code", { text: ".sec" }),
-            " or recovery sheet) or one-time keys backup (",
-            el("code", { text: ".json" }),
-            ") can unlock them."
-          )
+          el("strong", { text: "4. Receiving links" }),
+          el("p", {
+            text: "Anyone with your receiving link can lock a file using your public keys and leave it in a temporary Cloudflare inbox. Only the private key file or paper recovery sheet you saved can open it.",
+          })
         )
       )
     ),
     el("section", { class: "about-sec" },
-      el("h3", { class: "about-h", text: "You do not have to take our word for it" }),
+      el("h3", { class: "about-h", text: "Keeping and organizing private files" }),
       el("p", {
         class: "about-p",
-        text: "brave.new is free and open source under the MIT license, with zero accounts, ads, or analytics. Open the Verify tab at any time to check every file served to your browser against its published SHA-256 fingerprint, run 10 live encryption tests locally, and cross-check the release record out of band via DNSSEC.",
+        text: "Hosted links are for handing files across; offline files are for keeping them. To store your own records safely today, create one private receiving key, save your key file and printed recovery sheet in safe places (or split the key across two or three places), and lock archival files offline before placing them on any disk, drive, or backup you already use. Your drive keeps the copies safe from loss; the encryption keeps them private even if the drive or cloud account is later exposed. If you do not trust a cloud provider with filenames, use plain names and keep one locked index note for yourself.",
+      })
+    ),
+    el("section", { class: "about-sec" },
+      el("h3", { class: "about-h", text: "Check it yourself" }),
+      el("p", {
+        class: "about-p",
+        text: "The code is free and open source under the MIT license. You can open the Verify tab at any time to check that the files running in your browser match the published release and to run local encryption tests.",
       })
     ),
     el("div", { class: "about-foot" },

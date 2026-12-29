@@ -420,43 +420,89 @@ test("Open-source repo files (MIT LICENSE, .gitignore, README.md) and PWA / soci
   assert.equal(ogH, 630, "og.jpg height must be 630");
 });
 
-test("About brave.new button & modal exist in hosted and offline editions with honest 4-mode storage disclosure and zero offline URLs", () => {
+test("About brave.new button & modal exist in hosted and offline editions in plain everyday English (zero jargon/buzzwords, zero offline URLs)", () => {
   const html = fs.readFileSync(path.join(SITE, "index.html"), "utf8");
   const guideSrc = fs.readFileSync(path.join(SITE, "guide.js"), "utf8");
   const localApp = fs.readFileSync(path.join(SITE, "brave-new-local.html"), "utf8");
+
+  // Extract ONLY the About modal sections from guide.js and brave-new-local.html for strict zero-jargon / zero-buzzword checks
+  const aboutFnMatch = /export function renderAboutDialog[\s\S]*?\n\}\n/.exec(guideSrc);
+  assert.ok(aboutFnMatch, "renderAboutDialog must exist in site/guide.js");
+  const hostedAbout = aboutFnMatch[0];
+  const offlineAboutMatch = /<dialog id="about-dialog"[\s\S]*?<\/dialog>/.exec(localApp);
+  assert.ok(offlineAboutMatch, "Offline #about-dialog must exist in site/brave-new-local.html");
+  const offlineAbout = offlineAboutMatch[0];
 
   // Hosted edition: lightweight button + empty dialog in index.html; lazy content in guide.js
   assert.ok(html.includes('id="about-btn"'));
   assert.ok(html.includes('id="about-dialog"'));
   assert.equal(/Made with /.test(html), false);
   for (const rx of [
+    /free tool for sending and keeping private notes and files, for people and for software/,
     /Why it exists/,
-    /Where your files are stored/,
-    /Cloudflare's edge storage \(R2 and Durable Objects\)/,
-    /IP address/,
-    /Save offline \(\.html \/ \.pivault\)/,
-    /Direct device-to-device \(P2P\)/,
-    /WebRTC exposes IP addresses/,
-    /Receiving address \(\/to\/\)/,
+    /future quantum computers/,
+    /software assistants for real work with sensitive files/,
+    /Where your files go/,
+    /Standard links \(Send\)/,
+    /Cloudflare's servers/,
+    /Cloudflare still briefly sees your network address/,
+    /Offline files/,
+    /Direct device-to-device/,
+    /relay server used to connect them can see the network addresses/,
+    /Receiving links/,
+    /Keeping and organizing private files/,
+    /Check it yourself/,
     /MIT license/,
-    /DNSSEC/,
     /Jonas Hertner/,
     /https:\/\/jhertner\.com/,
   ]) {
-    assert.match(guideSrc, rx, `Hosted About modal in site/guide.js missing ${rx}`);
+    assert.match(hostedAbout, rx, `Hosted About modal in site/guide.js missing ${rx}`);
   }
 
-  // Offline edition: About button + dialog inline, honest 4-mode explanation, plain jhertner.com, ZERO https:// URLs
+  // Offline edition: About button + dialog inline, exact plain human prose, plain jhertner.com, ZERO https:// URLs
   assert.ok(localApp.includes('id="about-btn"'));
   assert.ok(localApp.includes('id="about-dialog"'));
   assert.match(localApp, /About brave\.new/);
   assert.equal(/Made with /.test(localApp), false, "Offline footer 'Made with' must be replaced by About brave.new");
-  assert.match(localApp, /Why it exists/);
-  assert.match(localApp, /Where your files are stored/);
-  assert.match(localApp, /R2 and Durable Objects/);
-  assert.match(localApp, /WebRTC exposes IP addresses/);
-  assert.match(localApp, /Jonas Hertner \(jhertner\.com\)/);
+  for (const rx of [
+    /free tool for sending and keeping private notes and files, for people and for software/,
+    /Why it exists/,
+    /future quantum computers/,
+    /Where your files go/,
+    /Cloudflare's servers/,
+    /Keeping and organizing private files/,
+    /Check it yourself/,
+    /Made by Jonas Hertner \(jhertner\.com\) · MIT open source/,
+  ]) {
+    assert.match(offlineAbout, rx, `Offline About modal in site/brave-new-local.html missing ${rx}`);
+  }
   assert.equal(/https:\/\//i.test(localApp), false, "Offline brave-new-local.html must contain 0 https:// URLs");
+
+  // Strict zero-jargon / zero-buzzword / zero-mannered-prose guard inside BOTH About modals
+  const forbiddenInAbout = [
+    /Durable Objects/i,
+    /\bR2\b/,
+    /WebRTC/i,
+    /\bSTUN\b/,
+    /5-family/i,
+    /PIVAULT/i,
+    /\bMCP\b/,
+    /DNSSEC/i,
+    /SHA-256/i,
+    /post-quantum/i,
+    /sovereign/i,
+    /future-proof/i,
+    /effortless/i,
+    /zero-knowledge/i,
+    /as-secure-as-math-allows/i,
+    /sealed envelope/i,
+    /obscurity/i,
+    /yesterday's assumptions/i,
+  ];
+  for (const rx of forbiddenInAbout) {
+    assert.equal(rx.test(hostedAbout), false, `Jargon/buzzword ${rx} must not appear in hosted About modal`);
+    assert.equal(rx.test(offlineAbout), false, `Jargon/buzzword ${rx} must not appear in offline About modal`);
+  }
 });
 
 test("Service Worker site/sw.js NEVER caches /api/*, /s/*, /to/*, /p/*, /mcp; intercepts POST /_share-target 100% locally with 0 network", async () => {

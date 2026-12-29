@@ -953,7 +953,9 @@ test("F12 & F14: mobile CSS invariants, README 12-tool & pubkey alignment, plain
   const sc = fs.readFileSync(path.join(SITE, "styles.css"), "utf8");
   assert.doesNotMatch(sc, /\.seg-capsule\{[^}]*position:fixed/);
   assert.match(vcss, /@media\(max-width:640px\)\{[\s\S]*\.seg-capsule\{[^}]*position:relative/);
-  assert.match(vcss, /@media\(max-height:720px\) and \(min-width:641px\)\{[\s\S]*\.foot\{[^}]*position:static/);
+  assert.match(vcss, /@media\(max-height:780px\) and \(min-width:641px\)\{[\s\S]*\.foot\{[^}]*position:static/);
+  assert.match(vcss, /@media\(max-width:768px\) and \(min-width:641px\)\{[\s\S]*\.topbar\{grid-template-columns:1fr auto 1fr/);
+  assert.match(vcss, /@media\(max-width:768px\) and \(min-width:641px\)\{[\s\S]*\.brand,\.top-right,\.seg-capsule\{height:42px\}/);
   // Frosted high-contrast capsules on brand, top-right utility cluster, and footer rows
   assert.match(vcss, /\.brand,\.top-right\{[^}]*background:var\(--surface\)/);
   assert.match(vcss, /\.foot-by,\.foot-links-row\{[^}]*background:var\(--surface\)/);
