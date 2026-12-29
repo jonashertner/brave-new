@@ -1414,7 +1414,6 @@ export async function mountFilesRoom(mount) {
         )
       );
       paneShare.append(leaseCard);
-      requestAnimationFrame(() => leaseCard.scrollIntoView?.({ block: "nearest" }));
     }
 
     // Pending Edit Proposals section
