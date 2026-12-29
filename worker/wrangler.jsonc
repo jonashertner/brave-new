@@ -1,0 +1,90 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "brave-new-vault",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-08",
+  "compatibility_flags": ["nodejs_compat"],
+  "routes": [
+    {
+      "pattern": "brave.new",
+      "custom_domain": true
+    }
+  ],
+
+  // Serve static assets (CSS, JS, WebP sky, OG cards, icons, offline HTML, CLI) directly
+  // from Cloudflare's free CDN with site/_headers security rules; invoke the Worker only
+  // for dynamic HTML negotiation, /s/* and /to/* SPA rewrites, API, MCP, and discovery.
+  "assets": {
+    "directory": "../site",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "run_worker_first": ["/", "/s/*", "/to/*", "/p/*", "/api/*", "/mcp", "/llms.txt", "/SKILL.md", "/.well-known/*", "/spec/*", "/proofs"]
+  },
+
+  // Existing zero-knowledge ciphertext blob storage bucket (preserved unchanged).
+  "r2_buckets": [
+    {
+      "binding": "VAULT_BLOBS",
+      "bucket_name": "brave-new-vault-blobs"
+    }
+  ],
+
+  // Existing SQLite-backed Durable Objects:
+  //   - VaultBlobDO: linearizable burn-after-reading, maxDownloads cap, creator DELETE & expiry alarms
+  //   - VaultDropBoxDO: validated PIVPUB01 public keys for /to/:id post-quantum receive links
+  //   - VaultQuotaDO: strongly consistent atomic per-IP sharded rate & byte limiter (migrated in v2)
+  // Legacy v2 migration class VaultInboxDO remains exported as a dormant stub so existing
+  // Cloudflare DO migrations never fail or destructively wipe storage.
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "VAULT_BLOB_DO",
+        "class_name": "VaultBlobDO"
+      },
+      {
+        "name": "VAULT_DROPBOX_DO",
+        "class_name": "VaultDropBoxDO"
+      },
+      {
+        "name": "VAULT_QUOTA_DO",
+        "class_name": "VaultQuotaDO"
+      }
+    ]
+  },
+
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["VaultBlobDO"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["VaultQuotaDO", "VaultDropBoxDO", "VaultInboxDO"]
+    }
+  ],
+
+  // Existing KV namespace retained solely for privacy-preserving hashed-IP rate limiting.
+  // Zero accounts, zero sessions, zero commercial data.
+  "kv_namespaces": [
+    {
+      "binding": "VAULT_ACCOUNTS",
+      "id": "cac1eaa647c741ae9fa1fca829a9fc8f"
+    }
+  ],
+
+  "vars": {
+    "MAX_BLOB_BYTES": "62914560"
+  },
+
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  }
+}

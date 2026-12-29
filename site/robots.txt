@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Allow: /llms.txt
+Allow: /SKILL.md
+Allow: /api/openapi.json
+Allow: /.well-known/
+Disallow: /s/
+Disallow: /to/
+Disallow: /api/v1/

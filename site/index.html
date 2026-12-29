@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en" data-room="send">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ECECEA">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>brave.new</title>
+<meta name="description" content="Private by math. Gone when read. Seal any file or note inside your browser. The key lives only in your link, never on our servers.">
+<meta property="og:title" content="brave.new">
+<meta property="og:description" content="Private by math. Gone when read. Seal any file or note inside your browser.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://brave.new/">
+<meta property="og:image" content="https://brave.new/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="referrer" content="no-referrer">
+<link rel="preload" as="image" type="image/avif" imagesrcset="/art-seeds-sm.avif 768w, /art-seeds.avif 1344w" imagesizes="100vw" fetchpriority="high">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/styles.css" integrity="sha256-LAFSCCMPDJR/IR0HmGMlCu+fYuGSwWX7/Rgt/Va0QKU=">
+</head>
+<body>
+<a href="#note-input" class="skip-link">Skip to composer</a>
+<div class="stage-backdrop" aria-hidden="true">
+<picture class="stage-pic art-seeds"><source type="image/avif" srcset="/art-seeds-sm.avif 768w, /art-seeds.avif 1344w" sizes="100vw"><img class="stage-art" src="/art-seeds.webp" alt="" width="1344" height="756" decoding="async" fetchpriority="high"></picture>
+<picture class="stage-pic art-seeds-dark"><source type="image/avif" srcset="/art-seeds-dark-sm.avif 768w, /art-seeds-dark.avif 1344w" sizes="100vw"><img class="stage-art" src="/art-seeds-dark.webp" alt="" width="1344" height="756" decoding="async"></picture>
+<div class="stage-veil"></div>
+</div>
+<div class="app-shell">
+<header class="topbar">
+<a href="/" id="brand-link" class="brand" aria-label="brave.new home" data-brave-action="home"><svg class="brand-dot" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="8" r="2.2" fill="currentColor"/></svg><span>brave.new</span></a>
+<nav id="mode-capsule" class="seg-capsule" role="tablist" aria-label="Primary modes">
+<span class="seg-thumb" aria-hidden="true"></span>
+<button type="button" id="tab-send" class="seg-btn is-on" role="tab" aria-selected="true" data-room-tab="send" data-brave-view="seal">Send</button>
+<button type="button" id="tab-open" class="seg-btn" role="tab" aria-selected="false" data-room-tab="open" data-brave-view="open">Open</button>
+<button type="button" id="tab-receive" class="seg-btn" role="tab" aria-selected="false" data-room-tab="receive" data-brave-view="receive">Receive</button>
+</nav>
+<div class="top-right">
+<nav class="util-nav" role="tablist" aria-label="Verification and method">
+<button type="button" id="tab-verify" class="util-tab" role="tab" aria-selected="false" data-room-tab="verify" data-brave-view="agents">Verify</button>
+<button type="button" id="tab-method" class="util-tab" role="tab" aria-selected="false" data-room-tab="method" data-brave-view="method">Method</button>
+</nav>
+<span class="nav-sep" aria-hidden="true"></span>
+<button type="button" id="theme-toggle" class="theme-btn" aria-label="Switch to dark room" aria-pressed="false" data-brave-action="toggle-theme"><svg class="eclipse-svg" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="5.9" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8 2.1a5.9 5.9 0 0 1 0 11.8Z" fill="currentColor"/></svg></button>
+</div>
+</header>
+<main class="stage-main">
+<section id="view-send" class="room-col" data-brave-view-panel="seal">
+<div id="hero-copy" class="hero-copy">
+<h1 class="hero-title">Private by math.<br>Gone when read.</h1>
+<p class="hero-sub">Seal any file or note inside your browser. Standard links include the unlock key, so keep a copy until delivery is confirmed.</p>
+</div>
+<div id="composer-state" class="paper-card composer-plate">
+<div id="scratchpad" class="chamber">
+<div id="drop-cue" class="drop-cue" aria-hidden="true"><span>Drop to seal locally</span></div>
+<label for="note-input" class="sr-only">Secret note</label>
+<textarea id="note-input" class="pad-input" rows="5" placeholder="Write a secret note..." data-brave-input="note"></textarea>
+<div id="file-chips" class="chips" hidden></div>
+<div class="drop-strip">
+<input type="file" id="file-picker" aria-label="Choose files" tabindex="-1" class="sr-only" multiple>
+<button type="button" id="attach-btn" class="drop-btn" data-brave-action="attach"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M11 4.4 6 9.3a1.7 1.7 0 0 0 2.4 2.4l5.2-5.3a3 3 0 0 0-4.2-4.2L3.8 7.8a4.3 4.3 0 0 0 6.1 6.1l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><span>Drop files up to 50 MB, or choose files</span></button>
+<span id="size-meter" class="size-meter mono" aria-live="polite"></span>
+</div>
+<div id="pass-row" class="drawer-band" hidden>
+<div class="pass-bar">
+<label for="pass-input" class="sr-only">Add a password (optional)</label>
+<input type="password" id="pass-input" class="pass-field" placeholder="Add a password (optional)" autocomplete="new-password" data-brave-input="passphrase">
+<button type="button" id="pass-gen" class="quiet-btn" title="Create a random 6-word password">Create words</button>
+<button type="button" id="pass-reveal" class="quiet-btn">Show</button>
+</div>
+<div class="pass-meta">
+<span id="pass-entropy" class="caption" title="Slows down password guessing even on supercomputers. Maximum is best on desktop.">Slows down password guessing even on supercomputers.</span>
+<div class="kdf-seg" role="radiogroup" aria-label="Password protection strength">
+<button type="button" id="kdf-64" class="kdf-btn is-on" aria-checked="true" role="radio" data-kdf-profile="1">Standard</button>
+<button type="button" id="kdf-256" class="kdf-btn" aria-checked="false" role="radio" data-kdf-profile="2" title="Maximum is best on desktop.">Maximum</button>
+</div>
+</div>
+</div>
+<div id="adv-row" class="drawer-band adv-bar" hidden>
+<label class="chk-opt"><input type="checkbox" id="sign-toggle"><span class="chk-copy"><span class="chk-title">Prove it came from me</span><span class="chk-desc">Sign the file or note. Compare the signature words with the recipient on a separate channel.</span></span></label>
+<div id="sign-info" class="sign-info" hidden><span id="sign-words" class="caption mono"></span><button type="button" id="sign-rotate" class="quiet-btn">New key</button></div>
+<label class="chk-opt"><input type="checkbox" id="p2p-toggle"><span class="chk-copy"><span class="chk-title">Send directly device-to-device</span><span class="chk-desc">The server connects the devices. File bytes travel directly. Not compatible with sender signatures.</span></span></label>
+</div>
+</div>
+<p id="p2p-caption" class="p2p-whisper" role="status" hidden></p>
+<div class="ctrl-rail">
+<div class="burn-select-wrap">
+<button type="button" id="burn-trigger" class="rail-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="burn-menu" data-brave-mode="burn"><svg viewBox="0 0 16 16" width="12.5" height="12.5" aria-hidden="true"><path d="M8.5 2c.2 2.4-2.4 3.5-2.4 6a3 3 0 0 0 6 0c0-2-1.2-3.4-1.8-4.2-.2 1.1-.8 1.7-1.4 1.9C9.3 4.3 9.2 3 8.5 2Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg><span id="burn-label">Burns after 1 open</span><svg class="select-chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+<div id="burn-menu" class="burn-menu" role="listbox" aria-label="Expiration rule" hidden>
+<button type="button" class="burn-opt is-on" role="option" aria-selected="true" data-mode="burn">Burns after 1 open</button>
+<button type="button" class="burn-opt" role="option" aria-selected="false" data-mode="1h">1 hour</button>
+<button type="button" class="burn-opt" role="option" aria-selected="false" data-mode="24h">24 hours</button>
+<button type="button" class="burn-opt" role="option" aria-selected="false" data-mode="7d">7 days</button>
+</div>
+</div>
+<div class="rail-right">
+<button type="button" id="pass-toggle" class="rail-btn" aria-expanded="false" aria-controls="pass-row" data-brave-action="passphrase"><svg viewBox="0 0 16 16" width="12.5" height="12.5" aria-hidden="true"><circle cx="5.5" cy="8" r="2.7" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8.2 8h5.6m-2 0v2.1m-2-2.1v1.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg><span>Passphrase</span></button>
+<button type="button" id="adv-toggle" class="rail-btn" aria-expanded="false" aria-controls="adv-row"><svg viewBox="0 0 16 16" width="12.5" height="12.5" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="5.5" cy="4.5" r="1.4" fill="currentColor"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><circle cx="7" cy="11.5" r="1.4" fill="currentColor"/></svg><span>More</span></button>
+</div>
+</div>
+<div class="action-row">
+<button type="button" id="seal-btn" class="btn-primary" data-brave-action="seal"><span id="seal-btn-label">Seal &amp; copy link</span><kbd class="kbd-hint mono" aria-hidden="true">⌘↵</kbd></button>
+<button type="button" id="offline-seal-btn" class="btn-outline btn-offline" title="Save offline .html" aria-label="Save offline .html" data-brave-action="seal-offline"><svg viewBox="0 0 16 16" width="13.5" height="13.5" aria-hidden="true"><path d="M8 2.5v7.6m0 0-3-3m3 3 3-3M3 13h10" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Save offline</span></button>
+</div>
+<button type="button" id="spec-seam" class="plate-seam" data-room-tab="verify"><span>Maximum privacy · Zero accounts</span><span class="seam-link">Verify math →</span></button>
+</div>
+<p id="send-error" class="alert-err" role="alert" hidden></p>
+<div id="fallback-box" role="status" class="alert-soft" hidden><span id="fallback-msg"></span><button type="button" id="fallback-btn" class="btn-outline btn-sm">Save offline</button></div>
+<div id="sealed-state" class="paper-card sealed-card" hidden data-brave-output="sealed"></div>
+</section>
+<section id="view-open" class="room-col" hidden data-brave-view-panel="open"><div id="open-mount" class="paper-card pad-card"><p class="body-muted">Checking drop...</p></div></section>
+<section id="view-receive" class="room-col" hidden data-brave-view-panel="receive"><div id="receive-mount" class="paper-card pad-card"><p class="body-muted">Loading receiving hub...</p></div></section>
+<section id="view-verify" class="room-col" hidden data-brave-view-panel="agents"><div id="verify-mount" class="paper-card pad-card"><p class="body-muted">Loading verifier...</p></div></section>
+<section id="view-method" class="room-method" hidden data-brave-view-panel="method"><div id="method-mount" class="paper-card method-card"><p class="body-muted">Loading architecture...</p></div></section>
+</main>
+<footer class="foot"><div class="foot-inner">
+<p class="foot-by">Made with <svg class="heart" viewBox="0 0 16 16" width="12" height="12" aria-label="love"><path d="M8 13.4 2.7 8.4a3.3 3.3 0 0 1 4.7-4.6L8 4.4l.6-.6a3.3 3.3 0 0 1 4.7 4.6Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg> by <a href="https://jhertner.com" target="_blank" rel="noopener">Jonas Hertner</a></p>
+<p class="foot-links-row"><a href="https://github.com/jonashertner/brave-new" target="_blank" rel="noopener">Open source</a><span aria-hidden="true">·</span><a href="/brave-new-local.html" download="brave-new-local.html">Offline app</a><span aria-hidden="true">·</span><a href="/proofs">Specs &amp; Proofs</a></p>
+</div></footer>
+</div>
+<dialog id="wire-proof-dialog" class="modal" aria-labelledby="wire-proof-title"><div class="modal-head"><h2 id="wire-proof-title" class="modal-title">Wire proof &amp; entropy</h2><button type="button" id="wire-proof-close" class="icon-btn" aria-label="Close">×</button></div><div id="wire-proof-body" class="modal-body"></div></dialog>
+<dialog id="qr-dialog" class="modal modal-qr" aria-label="Enlarged QR"><div class="modal-head"><span id="qr-dialog-code" class="caption mono">Scan with phone</span><button type="button" id="qr-dialog-close" class="icon-btn" aria-label="Close">×</button></div><div class="modal-body"><div id="qr-dialog-svg" class="qr-dialog-svg"></div></div></dialog>
+<script type="module" src="/app.js" integrity="sha256-HGA0Q5NxdraX1v5FECvPRLNpgZfIC2sU5czqbdqmBFY="></script>
+</body>
+</html>

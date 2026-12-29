@@ -1,0 +1,62 @@
+{
+  "schema": "sep-2127/server-card/v1",
+  "protocolVersion": "2025-03-26",
+  "name": "brave-new",
+  "title": "brave.new Zero-Knowledge Encrypted Handoff",
+  "version": "1.0.0",
+  "description": "Zero-knowledge encrypted secret and file handoff protocol for humans and AI agents (BNE2 dual-cipher XChaCha20 + AES-256-GCM + SHA-512^SHA3-512 + CMT-4 + Padme + Argon2id, 5-Family Sovereign PIVAULT2 X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344-SHAKE + 32 one-time prekeys, GF(256) Shamir & 2-of-2 OTP splitting, and hybrid Ed25519 + SLH-DSA-SHAKE-256f sender receipts).",
+  "zeroKnowledge": true,
+  "transports": [
+    {
+      "type": "streamable-http",
+      "scope": "remote-relay-metadata-only",
+      "url": "https://brave.new/mcp",
+      "authentication": "none",
+      "zeroKnowledgeGuarantee": "Remote MCP endpoint never accepts plaintext or decryption keys; strictly metadata, public keys, integrity manifest, and protocol specification.",
+      "tools": [
+        "check_envelope",
+        "get_recipient_pubkey",
+        "get_integrity_manifest",
+        "get_agent_protocol"
+      ]
+    },
+    {
+      "type": "stdio",
+      "scope": "local-full-crypto",
+      "command": "node",
+      "args": ["brave-cli.mjs", "mcp", "--server", "https://brave.new"],
+      "downloadUrl": "https://brave.new/brave-cli.mjs",
+      "dependencies": "zero (Node.js stdlib only)",
+      "zeroKnowledgeGuarantee": "All encryption, decryption, post-quantum key generation, key splitting, and quantum-proof signature verification execute locally on your device; keys never leave your process.",
+      "tools": [
+        "seal_secret",
+        "claim_secret",
+        "create_offline_envelope",
+        "create_pq_identity",
+        "seal_to_recipient",
+        "open_pivault",
+        "inspect_envelope",
+        "seal_offline_html",
+        "open_offline_html",
+        "pq_seal_offline",
+        "pq_open_offline",
+        "inspect_offline_file"
+      ]
+    }
+  ],
+  "discovery": {
+    "agentCard": "https://brave.new/.well-known/agent.json",
+    "llmsTxt": "https://brave.new/llms.txt",
+    "skillMd": "https://brave.new/SKILL.md",
+    "openApi": "https://brave.new/api/openapi.json",
+    "integrity": "https://brave.new/.well-known/integrity.json",
+    "securityTxt": "https://brave.new/.well-known/security.txt",
+    "specBne2": "https://brave.new/spec/bne2",
+    "specPivault2": "https://brave.new/spec/pivault2",
+    "specAgility": "https://brave.new/spec/agility",
+    "testVectors": "https://brave.new/spec/test-vectors",
+    "proofs": "https://brave.new/proofs",
+    "cli": "https://brave.new/brave-cli.mjs",
+    "offlineApp": "https://brave.new/brave-new-local.html"
+  }
+}

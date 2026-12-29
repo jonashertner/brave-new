@@ -1,0 +1,21 @@
+{
+  "name": "brave-new-sublime",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Human, sublime zero-knowledge private scratchpad and encrypted drop protocol for humans and AI agents",
+  "scripts": {
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "build:sri": "node scripts/gen-integrity.mjs --sri",
+    "build:offline": "node scripts/build-offline-app.mjs",
+    "build:cli": "node scripts/build-cli.mjs",
+    "integrity": "node scripts/gen-integrity.mjs",
+    "manifest": "node supply-chain/release-manifest.mjs --integrity site/.well-known/integrity.json --release 1.0.0 --out supply-chain/RELEASE-MANIFEST.json",
+    "verify:oob": "node supply-chain/verify-release-oob.mjs --manifest supply-chain/RELEASE-MANIFEST.json --integrity site/.well-known/integrity.json",
+    "build": "npm run build:wasm && npm run build:sri && npm run build:offline && npm run build:cli && npm run integrity && npm run manifest",
+    "serve": "node site/brave-cli.mjs serve",
+    "mcp": "node site/brave-cli.mjs mcp",
+    "test:kat": "node tests/kat/run-all-kats.mjs",
+    "check": "npm --prefix worker run check"
+  }
+}

@@ -1,0 +1,12 @@
+# brave.new Zero-Knowledge Security & Opaque-ID Abuse Policy
+# brave.new stores only client-encrypted ciphertext (BNE2 / PIVAULT2 / PIVAULT1) and never receives
+# plaintext or decryption keys. We cannot inspect or decrypt any drop.
+# To report security issues or request removal of an abusive opaque /s/<id> or /to/<id>
+# link (provide the exact /s/<id> or /to/<id> ID without the #fragment), use the contacts below.
+Contact: https://github.com/jonashertner/brave-new/security/advisories
+Contact: https://jhertner.com
+Contact: mailto:security@brave.new
+Expires: 2027-12-31T23:59:59.000Z
+Preferred-Languages: en, de
+Canonical: https://brave.new/.well-known/security.txt
+Policy: https://github.com/jonashertner/brave-new#security-and-abuse-policy

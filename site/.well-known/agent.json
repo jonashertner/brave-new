@@ -1,0 +1,81 @@
+{
+  "schema": "https://a2a-protocol.org/rel/agent-card",
+  "protocolVersion": "1.0",
+  "name": "brave.new",
+  "version": "1.0.0",
+  "description": "Zero-knowledge encrypted secret and file handoff protocol for humans and AI agents. Plaintext and decryption keys stay strictly on the sender and recipient devices.",
+  "url": "https://brave.new/",
+  "provider": {
+    "organization": "brave.new",
+    "url": "https://github.com/jonashertner/brave-new"
+  },
+  "zeroKnowledge": true,
+  "authentication": {
+    "schemes": ["none"]
+  },
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false,
+    "stateTransitionHistory": false,
+    "zeroKnowledgeClientCrypto": true,
+    "postQuantum5FamilyReceive": true,
+    "oneTimePqPrekeys": true,
+    "offlineSelfContainedHtml": true
+  },
+  "defaultInputModes": ["application/octet-stream", "application/json"],
+  "defaultOutputModes": ["application/json", "text/markdown", "application/octet-stream"],
+  "endpoints": {
+    "mcpRemote": "https://brave.new/mcp",
+    "mcpServerCard": "https://brave.new/.well-known/mcp/server-card.json",
+    "openApi": "https://brave.new/api/openapi.json",
+    "llmsTxt": "https://brave.new/llms.txt",
+    "skillMd": "https://brave.new/SKILL.md",
+    "integrity": "https://brave.new/.well-known/integrity.json",
+    "securityTxt": "https://brave.new/.well-known/security.txt",
+    "specBne2": "https://brave.new/spec/bne2",
+    "specPivault2": "https://brave.new/spec/pivault2",
+    "proofs": "https://brave.new/proofs",
+    "localCli": "https://brave.new/brave-cli.mjs",
+    "offlineApp": "https://brave.new/brave-new-local.html"
+  },
+  "skills": [
+    {
+      "id": "seal_secret",
+      "name": "Seal secret locally (BNE2 Flag 0x08)",
+      "description": "Encrypt notes or files locally with XChaCha20 + AES-256-GCM + SHA-512^SHA3-512 + CMT-4 via local stdio MCP or CLI and upload opaque ciphertext only."
+    },
+    {
+      "id": "seal_to_recipient",
+      "name": "Seal to post-quantum receiving link (/to/<id>)",
+      "description": "Fetch a recipient's 5-Family Sovereign public key (atomically claiming a signed one-time PQ prekey when available), encrypt locally, and upload ciphertext without plaintext entering LLM context."
+    },
+    {
+      "id": "inspect_envelope",
+      "name": "Non-destructive envelope inspection",
+      "description": "Check /api/v1/blobs/{id}/meta and SEAL #XXXX·XXXX ciphertext SHA-256 without burning one-read envelopes."
+    },
+    {
+      "id": "offline_airgap_vaults",
+      "name": "Air-gapped zero-network offline MCP tools",
+      "description": "Run seal_offline_html, open_offline_html, pq_seal_offline, pq_open_offline, and inspect_offline_file strictly locally on disk with zero network calls."
+    },
+    {
+      "id": "verify_release",
+      "name": "Out-of-band release root verification",
+      "description": "Verify all 45 shipped assets against /.well-known/integrity.json and cross-check _release.brave.new DNSSEC TXT via dual-DoH."
+    }
+  ],
+  "localStdioMcp": {
+    "command": "node",
+    "args": ["brave-cli.mjs", "mcp", "--server", "https://brave.new"],
+    "downloadUrl": "https://brave.new/brave-cli.mjs"
+  },
+  "cliExitCodes": {
+    "0": "ok",
+    "2": "invalid_input",
+    "3": "not_found_or_burned",
+    "4": "wrong_password_or_tamper",
+    "5": "network_or_rate_limit",
+    "6": "signer_mismatch"
+  }
+}

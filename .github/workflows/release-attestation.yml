@@ -1,0 +1,124 @@
+name: Release Attestation and Supply-Chain Transparency
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Semantic release version (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+  packages: read
+
+jobs:
+  verify-and-attest:
+    name: Verify KATs, Generate Manifest, and Publish Sigstore / Rekor Attestations
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Install Worker dev dependencies and run full test + typecheck suite
+        run: |
+          npm --prefix worker ci --ignore-scripts --no-audit --no-fund
+          npm run check
+
+      - name: Run Official External KAT Suite and 10k Fuzzer Gate
+        run: node tests/kat/run-all-kats.mjs
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="${{ inputs.release_version }}"
+          fi
+          echo "version=${VER}" >> "${GITHUB_OUTPUT}"
+
+      - name: Generate deterministic RELEASE-MANIFEST.json and DNSSEC TXT pin
+        id: manifest
+        shell: bash
+        run: |
+          node supply-chain/release-manifest.mjs \
+            --integrity site/.well-known/integrity.json \
+            --release "${{ steps.meta.outputs.version }}" \
+            --repo "${{ github.repository }}" \
+            --out RELEASE-MANIFEST.json
+          node supply-chain/verify-release-oob.mjs \
+            --manifest RELEASE-MANIFEST.json \
+            --integrity site/.well-known/integrity.json
+          ROOT=$(node -e "console.log(JSON.parse(require('node:fs').readFileSync('RELEASE-MANIFEST.json','utf8')).releaseRoot)")
+          TXT=$(node -e "console.log(JSON.parse(require('node:fs').readFileSync('RELEASE-MANIFEST.json','utf8')).dnsTxtRecord)")
+          echo "root=${ROOT}" >> "${GITHUB_OUTPUT}"
+          echo "dns_txt=${TXT}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install Sigstore Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+
+      - name: Sign RELEASE-MANIFEST.json with Keyless OIDC Cosign and Rekor Transparency Log
+        run: |
+          cosign sign-blob --yes \
+            --bundle RELEASE-MANIFEST.json.sigstore.json \
+            RELEASE-MANIFEST.json
+
+      - name: Generate GitHub Build Provenance Attestations (SLSA + Rekor)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            RELEASE-MANIFEST.json
+            site/.well-known/integrity.json
+            site/brave-new-local.html
+            site/brave-cli.mjs
+
+      - name: Upload Attested Release Artifacts to GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat > release-notes.md <<EOF
+          Deterministic Release Root (SHA-256): \`${{ steps.manifest.outputs.root }}\`
+
+          DNSSEC TXT Record (\`_release.brave.new\`):
+          \`\`\`
+          ${{ steps.manifest.outputs.dns_txt }}
+          \`\`\`
+
+          Verify out-of-band:
+          \`\`\`bash
+          node supply-chain/verify-release-oob.mjs --url https://brave.new --dns --github ${{ github.repository }} --check-assets
+          \`\`\`
+          EOF
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" \
+              RELEASE-MANIFEST.json \
+              RELEASE-MANIFEST.json.sigstore.json \
+              site/.well-known/integrity.json \
+              site/brave-new-local.html \
+              site/brave-cli.mjs \
+              --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              RELEASE-MANIFEST.json \
+              RELEASE-MANIFEST.json.sigstore.json \
+              site/.well-known/integrity.json \
+              site/brave-new-local.html \
+              site/brave-cli.mjs \
+              --title "brave.new ${GITHUB_REF_NAME}" \
+              --notes-file release-notes.md
+          fi
