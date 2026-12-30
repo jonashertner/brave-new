@@ -285,10 +285,21 @@ export class LocalDirStore {
     return out;
   }
 
-  async putHead(ref, snapId) {
+  async putHead(ref, snapId, opts = {}) {
     assertRefName(ref);
     assertHex64(snapId, "head snapshot ID");
     const p = safeChildFilePath(this.headsDir, ref);
+    if (opts && Object.prototype.hasOwnProperty.call(opts, "expectedPrevSnapId")) {
+      const cur = await this.getHead(ref);
+      const exp = opts.expectedPrevSnapId;
+      const matches = exp === null ? cur === null : (typeof exp === "string" && cur !== null && ctStrEq(cur, exp));
+      if (!matches) {
+        const err = new Error(`CAS head conflict on ${ref}: expected ${exp ?? "null"}, found ${cur ?? "null"}`);
+        err.code = "CAS_CONFLICT";
+        err.currentHead = cur;
+        throw err;
+      }
+    }
     atomicWriteFile(p, `${snapId}\n`, this.headsDir);
     return snapId;
   }
@@ -471,15 +482,30 @@ export class HttpCasStore {
     return typeof v === "string" && HEX64_RE.test(v) ? v : null;
   }
 
-  async putHead(ref, snapId) {
+  async putHead(ref, snapId, opts = {}) {
     assertRefName(ref);
     assertHex64(snapId, "head snapshot ID");
+    const bodyObj = { snapId };
+    const extraHeaders = { "Content-Type": "application/json" };
+    if (opts && Object.prototype.hasOwnProperty.call(opts, "expectedPrevSnapId")) {
+      bodyObj.expectedPrevSnapId = opts.expectedPrevSnapId;
+      if (opts.expectedPrevSnapId === null) {
+        extraHeaders["If-None-Match"] = "*";
+      } else if (typeof opts.expectedPrevSnapId === "string" && HEX64_RE.test(opts.expectedPrevSnapId)) {
+        extraHeaders["If-Match"] = `"${opts.expectedPrevSnapId}"`;
+      }
+    }
     const res = await this._fetch(`${this.baseUrl}/cas/heads/${ref}`, {
       method: "PUT",
-      headers: this._headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ snapId }),
+      headers: this._headers(extraHeaders),
+      body: JSON.stringify(bodyObj),
     });
-    if (!res.ok) throw new Error(`CAS PUT /cas/heads/${ref} failed (${res.status}): ${await res.text()}`);
+    if (!res.ok) {
+      const txt = await res.text();
+      const err = new Error(`CAS PUT /cas/heads/${ref} failed (${res.status}): ${txt}`);
+      if (res.status === 409) err.code = "CAS_CONFLICT";
+      throw err;
+    }
     return snapId;
   }
 
@@ -935,7 +961,8 @@ export function openStore(target, opts = {}) {
     const accessKeyId = opts.accessKeyId || process.env.BRAVE_S3_ACCESS_KEY_ID || process.env.AWS_ACCESS_KEY_ID || "";
     const secretAccessKey = opts.secretAccessKey || process.env.BRAVE_S3_SECRET_ACCESS_KEY || process.env.AWS_SECRET_ACCESS_KEY || "";
     const region = opts.region || process.env.BRAVE_S3_REGION || process.env.AWS_REGION || "auto";
-    return new S3CompatibleStore({ endpoint, bucket, prefix, region, accessKeyId, secretAccessKey, ...opts });
+    const sessionToken = opts.sessionToken || process.env.BRAVE_S3_SESSION_TOKEN || process.env.AWS_SESSION_TOKEN || "";
+    return new S3CompatibleStore({ endpoint, bucket, prefix, region, accessKeyId, secretAccessKey, sessionToken, ...opts });
   }
   return new LocalDirStore(s, opts);
 }

@@ -363,7 +363,8 @@ test("Open-source repo files (MIT LICENSE, .gitignore, README.md) and PWA / soci
   assert.match(hdrs, /Link: <\/styles\.css>; rel=preload; as=style, <\/art-seeds\.avif>; rel=preload; as=image, <\/api\/openapi\.json>; rel="service-desc", <\/llms\.txt>; rel="describedby", <\/\.well-known\/agent\.json>; rel="https:\/\/a2a-protocol\.org\/rel\/agent-card"/);
   assert.match(hdrs, /Strict-Transport-Security: max-age=31536000; includeSubDomains; preload/);
   assert.match(hdrs, /Referrer-Policy: no-referrer/);
-  assert.match(hdrs, /Permissions-Policy: camera=\(\), microphone=\(\), geolocation=\(\), interest-cohort=\(\)/);
+  assert.match(hdrs, /Permissions-Policy: camera=\(\), microphone=\(\), geolocation=\(\)/);
+  assert.equal(hdrs.includes("interest-cohort"), false, "Deprecated interest-cohort must be removed from Permissions-Policy");
   assert.match(hdrs, /Service-Worker-Allowed: \//);
   assert.match(hdrs, /Content-Disposition: attachment; filename="brave-new-local\.html"/);
   for (const media of ["/art-seeds.avif", "/art-seeds-sm.avif", "/art-seeds.webp", "/art-seeds-dark.avif", "/art-seeds-dark-sm.avif", "/art-seeds-dark.webp", "/crypto-accel.wasm", "/og.jpg", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/favicon.svg"]) {
@@ -399,7 +400,7 @@ test("Open-source repo files (MIT LICENSE, .gitignore, README.md) and PWA / soci
   assert.equal(manifest.share_target.params.url, "url");
   assert.deepEqual(manifest.share_target.params.files, [{ name: "files", accept: ["*/*"] }]);
   assert.equal(manifest.file_handlers[0].action, "/");
-  assert.deepEqual(manifest.file_handlers[0].accept["application/octet-stream"], [".bne2", ".pivault"]);
+  assert.deepEqual(manifest.file_handlers[0].accept["application/octet-stream"], [".bne2", ".pivault", ".bravefs"]);
 
   // Verify PNG IHDR dimensions for apple-touch-icon (180x180), icon-192 (192x192), icon-512 (512x512)
   for (const [fn, sz] of [["apple-touch-icon.png", 180], ["icon-192.png", 192], ["icon-512.png", 512]]) {
@@ -648,12 +649,12 @@ test("Service Worker site/sw.js NEVER caches /api/*, /s/*, /to/*, /p/*, /mcp; in
   assert.equal(await (await onlineResp).text(), "fresh-v1.0.0-html", "sw.js MUST serve fresh network response when online (Network-First)");
 
   const deletedCaches = [];
-  sandbox.caches.keys = async () => ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1", "brave-new-v2.0.0-r1"];
+  sandbox.caches.keys = async () => ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1", "brave-new-v2.0.0-r1", "brave-new-v2.0.1-r1"];
   sandbox.caches.delete = async (k) => { deletedCaches.push(k); return true; };
   let actP = null;
   listeners.activate({ waitUntil(p) { actP = p; } });
   await actP;
-  assert.deepEqual(deletedCaches, ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1"], "sw.js activate MUST purge legacy caches");
+  assert.deepEqual(deletedCaches, ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1", "brave-new-v2.0.0-r1"], "sw.js activate MUST purge legacy caches");
 });
 
 test("Deterministic SHA-256 integrity manifest matches every shipped asset on disk (47/47)", () => {

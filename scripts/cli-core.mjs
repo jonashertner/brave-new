@@ -11,12 +11,13 @@
  *   5. mcp         Local zero-knowledge stdio MCP JSON-RPC 2.0 server (7 local crypto tools)
  */
 
-const VERSION = "1.0.0";
+const VERSION = "2.0.1";
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 const DEFAULT_SERVER = "https://brave.new";
 const ENC = new TextEncoder();
 const DEC = new TextDecoder();
 const MAX_BLOB_BYTES = 60 * 1024 * 1024;
+const MAX_CAS_OBJ_BYTES = 64 * 1024 * 1024;
 const MIN_BLOB_BYTES = 87;
 const MIN_PIVAULT_BYTES = 19676;
 const DEFAULT_MAX_DOWNLOADS_TIMED = 50;
@@ -1646,7 +1647,12 @@ node brave-cli.mjs mcp --server ${origin}
 - POST ${origin}/api/v1/blobs/{id}/claim
 - POST ${origin}/api/v1/pubkeys
 - GET ${origin}/api/v1/pubkeys/{id}
+- GET/PUT/HEAD ${origin}/cas/obj/{hash} (64 MiB max content-addressed encrypted object)
+- GET/PUT/HEAD ${origin}/cas/snap/{id} (4 MiB max content-addressed signed snapshot)
+- GET ${origin}/cas/heads & PUT ${origin}/cas/heads/{ref} (CAS head compare-and-swap)
+- PUT/DELETE ${origin}/cas/proposals/{id} (pending edit proposals queue)
 - POST ${origin}/mcp (remote strictly zero-knowledge MCP JSON-RPC 2.0)
+- GET ${origin}/spec/bravefs
 - GET ${origin}/SKILL.md
 - GET ${origin}/api/openapi.json
 - GET ${origin}/.well-known/agent.json
@@ -1673,6 +1679,7 @@ function buildLocalAgentCard(origin) {
       openApi: `${origin}/api/openapi.json`,
       llmsTxt: `${origin}/llms.txt`,
       skillMd: `${origin}/SKILL.md`,
+      specBravefs: `${origin}/spec/bravefs`,
       integrity: `${origin}/.well-known/integrity.json`,
       localCli: `${origin}/brave-cli.mjs`,
     },
@@ -1735,8 +1742,14 @@ function buildLocalOpenApi(origin) {
       "/api/v1/blobs": { post: { summary: "Store opaque ciphertext" } },
       "/api/v1/blobs/{id}/meta": { get: { summary: "Non-destructive envelope metadata including ciphertextSha256" } },
       "/api/v1/blobs/{id}/claim": { post: { summary: "Atomically claim and optionally burn ciphertext" } },
-      "/api/v1/pubkeys": { post: { summary: "Publish validated 14,007 B PIVPUB01 public key" } },
-      "/api/v1/pubkeys/{id}": { get: { summary: "Fetch PIVPUB01 public key" } },
+      "/api/v1/pubkeys": { post: { summary: "Publish validated PIVPUB02/PIVPUB01 public key" } },
+      "/api/v1/pubkeys/{id}": { get: { summary: "Fetch recipient public key" } },
+      "/cas/obj/{hash}": { get: { summary: "Fetch encrypted CAS object" }, put: { summary: "Store encrypted CAS object (content-addressed, 64 MiB max)" } },
+      "/cas/snap/{id}": { get: { summary: "Fetch signed snapshot envelope" }, put: { summary: "Store signed snapshot envelope (4 MiB max)" } },
+      "/cas/heads": { get: { summary: "List current heads and pending proposal IDs" } },
+      "/cas/heads/{ref}": { put: { summary: "Advance head ref with optional expectedPrevSnapId / If-Match CAS check" } },
+      "/cas/proposals/{id}": { put: { summary: "Register pending proposal snapshot ID" }, delete: { summary: "Remove proposal from pending queue" } },
+      "/spec/bravefs": { get: { summary: "Private file system (BNE-TREE) wire specification" } },
       "/mcp": { post: { summary: "Zero-knowledge remote MCP JSON-RPC 2.0 endpoint" } },
       "/.well-known/integrity.json": { get: { summary: "Deterministic SHA-256 asset manifest" } },
     },
@@ -1924,6 +1937,21 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
     return { heads, proposals: [...proposals].sort() };
   }
 
+  function casGetHead(ref) {
+    if (casStoreDir) {
+      const p = path.join(casStoreDir, "heads", ref);
+      try {
+        const st = fs.lstatSync(p);
+        if (st.isSymbolicLink() || !st.isFile()) return null;
+        const v = fs.readFileSync(p, "utf8").trim();
+        return CAS_HEX64_RE.test(v) ? v : null;
+      } catch {
+        return null;
+      }
+    }
+    return casHeads.get(ref) || null;
+  }
+
   function casPutHead(ref, snapId) {
     if (casStoreDir) casAtomicWrite(path.join(casStoreDir, "heads", ref), `${snapId}\n`);
     else casHeads.set(ref, snapId);
@@ -2011,7 +2039,7 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
       "Content-Security-Policy": STRICT_CSP,
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
-      "Permissions-Policy": "camera=(), microphone=(), geolocation=(), interest-cohort=()",
+      "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
       ...extra,
     };
   }
@@ -2628,7 +2656,7 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
             return;
           }
           if (method === "PUT") {
-            const read = await readBody(req, MAX_BLOB_BYTES);
+            const read = await readBody(req, MAX_CAS_OBJ_BYTES);
             if ("error" in read) return sendJson(res, read.status, { error: read.error });
             const actual = await casContentAddressHex(read.bytes);
             if (!ctHexEq(actual, hash)) return sendJson(res, 400, { error: `Content-address hash mismatch: expected ${hash}, got ${actual}` });
@@ -2673,6 +2701,27 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
           let parsed;
           try { parsed = JSON.parse(DEC.decode(read.bytes)); } catch { return sendJson(res, 400, { error: "Invalid JSON" }); }
           if (!CAS_HEX64_RE.test(String(parsed?.snapId || ""))) return sendJson(res, 400, { error: "Invalid snapId" });
+          if (!casGetSnap(parsed.snapId)) {
+            return sendJson(res, 409, { error: `Snapshot not found: ${parsed.snapId}` });
+          }
+          const curHead = casGetHead(ref);
+          const hasExpected = Object.prototype.hasOwnProperty.call(parsed, "expectedPrevSnapId");
+          if (hasExpected) {
+            const exp = parsed.expectedPrevSnapId;
+            const ok = exp === null ? curHead === null : (typeof exp === "string" && CAS_HEX64_RE.test(exp) && curHead !== null && ctHexEq(curHead, exp));
+            if (!ok) {
+              return sendJson(res, 409, { error: "CAS head conflict", ref, currentHead: curHead });
+            }
+          } else if (String(req.headers["if-none-match"] || "").trim() === "*") {
+            if (curHead !== null) {
+              return sendJson(res, 409, { error: "CAS head conflict", ref, currentHead: curHead });
+            }
+          } else if (req.headers["if-match"]) {
+            const exp = String(req.headers["if-match"]).trim().replace(/^W\//i, "").replace(/^"|"$/g, "");
+            if (!CAS_HEX64_RE.test(exp) || curHead === null || !ctHexEq(curHead, exp)) {
+              return sendJson(res, 409, { error: "CAS head conflict", ref, currentHead: curHead });
+            }
+          }
           casPutHead(ref, parsed.snapId);
           return sendJson(res, 200, { ok: true, ref, snapId: parsed.snapId });
         }
@@ -2681,6 +2730,9 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
           const id = mCasProp[1];
           if (!CAS_HEX64_RE.test(id)) return sendJson(res, 400, { error: "Invalid proposal id" });
           if (method === "PUT") {
+            if (!casGetSnap(id)) {
+              return sendJson(res, 409, { error: `Proposal snapshot not found: ${id}` });
+            }
             casPutProposal(id);
             return sendJson(res, 200, { ok: true, id });
           }
@@ -3463,8 +3515,8 @@ USAGE:
   node brave-cli.mjs receive-send <pubkey-or-to-url> [--note text] [--file path] [--pass psk] [--kdf argon2id|pbkdf2] [--sign-pq [key.json]] [--sign [key.json]] [--legacy-v1] [--out file.pivault] [--upload] [--burn|--24h|--7d] [--server url] [--json]
   node brave-cli.mjs receive-open <pivault-or-url> --key <key.sec-or-paper-seed> [--key-pass pass] [--pass psk] [--expect-signer words-or-fp] [--out dir] [--json]
   (Aliases: pq-keygen = receive-init, pq-seal = receive-send, pq-open = receive-open)
-  node brave-cli.mjs verify-release [--url https://brave.new] [--dns] [--dns-host _release.brave.new] [--github jonashertner/brave-new] [--tag v1.0.0] [--manifest RELEASE-MANIFEST.json] [--integrity integrity.json] [--check-assets] [--json]
-  node brave-cli.mjs fs <init|add|ls|tree|cat|get|mkdir|rm|mv|log|verify|export-offline|import-offline|recover-key|lease|mount-mcp|proposals|accept-proposal|sync|mount> [...]
+  node brave-cli.mjs verify-release [--url https://brave.new] [--dns] [--dns-host _release.brave.new] [--github jonashertner/brave-new] [--tag v2.0.1] [--manifest RELEASE-MANIFEST.json] [--integrity integrity.json] [--check-assets] [--json]
+  node brave-cli.mjs fs <init|add|ls|tree|cat|get|mkdir|rm|mv|log|verify|restore|export-offline|import-offline|recover-key|lease|revoke-lease|mount-mcp|proposals|accept-proposal|discard-proposal|sync|mount> [...]
   (Alias: bravefs = fs)
   node brave-cli.mjs serve [--host 127.0.0.1] [--port 8787] [--data-dir ./data] [--cas-token secret]
   node brave-cli.mjs mcp [--server https://brave.new]
@@ -3668,7 +3720,12 @@ export async function cliMain(argv = process.argv.slice(2)) {
   if (cmd === "serve") {
     const host = flags.host || "127.0.0.1";
     const port = Number(flags.port || process.env.PORT || 8787);
-    const srv = createLocalServer({ dataDir: flags["data-dir"] || null, casToken: flags["cas-token"] || process.env.BRAVE_CAS_TOKEN || "" });
+    const casToken = flags["cas-token"] || process.env.BRAVE_CAS_TOKEN || "";
+    const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+    if (!isLoopback && !casToken) {
+      process.stderr.write("WARNING: Binding /cas/* to a non-loopback host without --cas-token leaves CAS writes unauthenticated. Set --cas-token or BRAVE_CAS_TOKEN.\n");
+    }
+    const srv = createLocalServer({ dataDir: flags["data-dir"] || null, casToken });
     await new Promise((resolve) => srv.listen(port, host, resolve));
     const addr = srv.address();
     process.stderr.write(`brave.new local server v${VERSION} listening on http://${host}:${addr.port}\n`);

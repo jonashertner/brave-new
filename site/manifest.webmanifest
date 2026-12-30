@@ -41,7 +41,7 @@
     {
       "action": "/",
       "accept": {
-        "application/octet-stream": [".bne2", ".pivault"]
+        "application/octet-stream": [".bne2", ".pivault", ".bravefs"]
       }
     }
   ]

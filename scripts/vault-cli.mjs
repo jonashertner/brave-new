@@ -19,7 +19,7 @@ import path from "node:path";
 const DEC = new TextDecoder();
 const ENC = new TextEncoder();
 const VAULT_MCP_PROTOCOL_VERSION = "2025-03-26";
-const VAULT_CLI_VERSION = "2.0.0";
+const VAULT_CLI_VERSION = "2.0.1";
 const MAX_MCP_MESSAGE_BYTES = 16 * 1024 * 1024; // 16 MiB stdin frame cap
 const MAX_MCP_READ_BYTES = 4 * 1024 * 1024; // 4 MiB response cap per fs_read
 const MAX_MCP_WRITE_BYTES = 4 * 1024 * 1024; // 4 MiB payload cap per fs_propose_write
@@ -107,13 +107,16 @@ USAGE (alias: bravefs):
   node brave-cli.mjs fs mv <store> --key <file> <from-path> <to-path> [--pass <secret>] [--note <msg>] [--json]
   node brave-cli.mjs fs log <store> --key <file> [--limit 50] [--pass <secret>] [--json]
   node brave-cli.mjs fs verify <store> --key <file> [--pass <secret>] [--json]
+  node brave-cli.mjs fs restore <store> --key <file> <targetSnapId> [--pass <secret>] [--note <msg>] [--device <name>] [--json]
   node brave-cli.mjs fs export-offline <store> --key <file> [subtree] --out <file.bravefs|file.pivault> [--pass <archive-pass>] [--key-pass <key-pass>] [--json]
-  node brave-cli.mjs fs import-offline <archive> [--key <file>] [--key-pass <pass>] [--pass <archive-pass>] [--secret <unlock-code>] --out <dir> [--json]
+  node brave-cli.mjs fs import-offline <archive> [--key <file>] [--key-pass <pass>] [--pass <archive-pass>] [--secret <code-or-pass>] --out <dir> [--json]
   node brave-cli.mjs fs recover-key --shares <s1,s2,...> --out <file.bravefs-key> [--pass <secret>] [--json]
   node brave-cli.mjs fs lease <store> --key <file> <subtree> [--mode ro|propose-rw] [--ttl 2h] [--label <name>] [--pass <secret>] [--json]
+  node brave-cli.mjs fs revoke-lease <store> --key <file> [--lease-id <id-or-token>] [--subtree </path>] [--pass <secret>] [--note <msg>] [--json]
   node brave-cli.mjs fs mount-mcp <store> --lease <token> [--token <cas-bearer>]
   node brave-cli.mjs fs proposals <store> --key <file> [--pass <secret>] [--json]
   node brave-cli.mjs fs accept-proposal <store> --key <file> <snapId> [--pass <secret>] [--note <msg>] [--device <name>] [--json]
+  node brave-cli.mjs fs discard-proposal <store> --key <file> <snapId> [--pass <secret>] [--json]
   node brave-cli.mjs fs sync <local-store> <remote-store> --key <file> [--token <cas-bearer>] [--pass <secret>] [--device <name>] [--sig-mode hybrid|ed25519] [--json]
   node brave-cli.mjs fs mount <store> (--key <file> | --lease <token>) [--port 0] [--ro] [--pass <secret>] [--device <name>] [--json]
 `);
@@ -493,7 +496,10 @@ async function resolveAuthFromFlags(flags, treeMod, { allowLease = true } = {}) 
     return treeMod.parseAndVerifyLease(flags.lease);
   }
   if (!flags.key) throw makeVaultCliError("Provide --key <file-or-paper-seed>" + (allowLease ? " or --lease <token>" : ""), 2);
-  return treeMod.loadVaultKey(flags.key, { passphrase: flags["key-pass"] || flags.pass || "" });
+  return treeMod.loadVaultKey(flags.key, {
+    passphrase: flags["key-pass"] || flags.pass || "",
+    sigMode: flags["sig-mode"] || null,
+  });
 }
 
 export async function runVaultCli(argv) {
@@ -518,9 +524,26 @@ export async function runVaultCli(argv) {
       throw makeVaultCliError("Usage: fs init <store> --key <file.bravefs-key> [--pass <secret>] [--split 2-of-3]", 2);
     }
     const keyOutPath = path.resolve(flags.key);
-    if (fs.existsSync(keyOutPath) && !flags.force) {
-      throw makeVaultCliError(`Key file already exists: ${keyOutPath} (use --force to overwrite)`, 2);
+    let keyExistedBefore = false;
+    try {
+      const st = fs.lstatSync(keyOutPath);
+      keyExistedBefore = true;
+      if (st.isDirectory()) {
+        throw makeVaultCliError(`Key path is a directory, not a file: ${keyOutPath}`, 2);
+      }
+      if (!flags.force) {
+        throw makeVaultCliError(`Key file already exists: ${keyOutPath} (use --force to overwrite)`, 2);
+      }
+    } catch (err) {
+      if (err && err.code !== "ENOENT") throw err;
     }
+
+    const store = storeMod.openStore(storeSpec, { token: flags.token || "" });
+    const existingHead = await store.getHead("main");
+    if (existingHead) {
+      throw makeVaultCliError(`Vault already initialized at head ${existingHead}`, 1);
+    }
+
     const sigMode = flags["sig-mode"] || "hybrid";
     const { vaultKey, keyFileText, shares } = await treeMod.generateVaultKey({
       label: flags.label || "",
@@ -529,14 +552,16 @@ export async function runVaultCli(argv) {
       sigMode,
       split: flags.split || null,
     });
+    let keyWritten = false;
     try {
-      const store = storeMod.openStore(storeSpec, { token: flags.token || "" });
+      // Write key file BEFORE initializing store heads/main so key write failure never orphans a locked store
+      treeMod.writeFileSafeNoFollow(keyOutPath, keyFileText, { mode: 0o600 });
+      keyWritten = true;
       const initRes = await treeMod.initVault(store, vaultKey, {
         deviceId,
         authorNote: flags.note || "Initialize bravefs private file system",
         sigMode,
       });
-      treeMod.writeFileSafeNoFollow(keyOutPath, keyFileText, { mode: 0o600 });
 
       const out = {
         ok: true,
@@ -560,6 +585,11 @@ export async function runVaultCli(argv) {
         }
       }
       return 0;
+    } catch (err) {
+      if (keyWritten && !keyExistedBefore) {
+        try { fs.rmSync(keyOutPath, { force: true }); } catch {}
+      }
+      throw err;
     } finally {
       vaultKey.wipe();
     }
@@ -801,6 +831,27 @@ export async function runVaultCli(argv) {
     }
   }
 
+  if (sub === "restore") {
+    const [storeSpec, targetSnapId] = pos;
+    if (!storeSpec || !targetSnapId) {
+      throw makeVaultCliError("Usage: fs restore <store> --key <file> <targetSnapId> [--note <msg>]", 2);
+    }
+    const store = storeMod.openStore(storeSpec, { token: flags.token || "" });
+    const vk = await resolveAuthFromFlags(flags, treeMod, { allowLease: false });
+    try {
+      const res = await treeMod.restoreSnapshot(store, vk, targetSnapId, {
+        deviceId,
+        authorNote: flags.note || "",
+        sigMode: flags["sig-mode"] || null,
+      });
+      if (flags.json) process.stdout.write(JSON.stringify({ ok: true, ...res }, null, 2) + "\n");
+      else process.stdout.write(`RESTORED ${targetSnapId} -> NEW MAIN HEAD ${res.snapId} (seq=${res.seq}, ${res.sigAlg})\n`);
+      return 0;
+    } finally {
+      vk.wipe();
+    }
+  }
+
   if (sub === "export-offline") {
     const [storeSpec, subtree = "/"] = pos;
     if (!storeSpec || !flags.out) {
@@ -845,12 +896,23 @@ export async function runVaultCli(argv) {
       throw makeVaultCliError("Usage: fs import-offline <archive> [--key <file>] [--pass <pass>] [--secret <code-or-pass>] --out <dir>", 2);
     }
     let vk = null;
-    if (flags.key) vk = await treeMod.loadVaultKey(flags.key, { passphrase: flags["key-pass"] || "" });
+    if (flags.key) vk = await treeMod.loadVaultKey(flags.key, { passphrase: flags["key-pass"] || "", sigMode: flags["sig-mode"] || null });
     try {
+      let passphrase = flags.pass || "";
+      let unlockCode = flags.secret || "";
+      if (unlockCode && !passphrase) {
+        try {
+          const hdr = treeMod.inspectOfflineArchiveHeader(archivePath);
+          if ((hdr.kind === "bne2" && hdr.needsPassphrase && !hdr.needsUnlockCode) || (hdr.kind === "pivault" && hdr.needsPassphrase)) {
+            passphrase = unlockCode;
+            unlockCode = "";
+          }
+        } catch {}
+      }
       const unpacked = await treeMod.extractOfflineArchive(archivePath, {
         vaultKey: vk,
-        passphrase: flags.pass || "",
-        unlockCode: flags.secret || "",
+        passphrase,
+        unlockCode,
         outDir: flags.out,
       });
       const summary = {
@@ -858,6 +920,7 @@ export async function runVaultCli(argv) {
         vaultId: unpacked.meta.vaultId,
         subtreePath: unpacked.meta.subtreePath,
         fileCount: unpacked.files.length,
+        dirCount: (unpacked.dirs || []).length,
         outDir: path.resolve(flags.out),
         files: unpacked.files.map((f) => ({ path: f.path, size: f.size })),
       };
@@ -927,6 +990,33 @@ export async function runVaultCli(argv) {
     }
   }
 
+  if (sub === "revoke-lease") {
+    const [storeSpec, targetPos] = pos;
+    if (!storeSpec) {
+      throw makeVaultCliError("Usage: fs revoke-lease <store> --key <file> [--lease-id <id-or-token>] [--subtree </path>]", 2);
+    }
+    const rawTarget = flags["lease-id"] || targetPos || "";
+    const isTok = rawTarget.startsWith("BNELEASE1.");
+    const store = storeMod.openStore(storeSpec, { token: flags.token || "" });
+    const vk = await resolveAuthFromFlags(flags, treeMod, { allowLease: false });
+    try {
+      const res = await treeMod.revokeLease(store, vk, {
+        ...(isTok ? { leaseToken: rawTarget } : rawTarget ? { leaseId: rawTarget } : {}),
+        subtreePath: flags.subtree || null,
+        rotateKeys: true,
+        revokeSubtreeEpoch: Boolean(flags.subtree && !rawTarget),
+        deviceId,
+        authorNote: flags.note || "",
+        sigMode: flags["sig-mode"] || null,
+      });
+      if (flags.json) process.stdout.write(JSON.stringify({ ok: true, ...res }, null, 2) + "\n");
+      else process.stdout.write(`REVOKED -> NEW MAIN HEAD ${res.snapId} (seq=${res.seq}, keysRotated=${res.keysRotated})\n`);
+      return 0;
+    } finally {
+      vk.wipe();
+    }
+  }
+
   if (sub === "accept-proposal") {
     const [storeSpec, snapId] = pos;
     if (!storeSpec || !snapId) {
@@ -942,6 +1032,25 @@ export async function runVaultCli(argv) {
       });
       if (flags.json) process.stdout.write(JSON.stringify({ ok: true, ...res }, null, 2) + "\n");
       else process.stdout.write(`ACCEPTED PROPOSAL ${snapId} -> NEW MAIN HEAD ${res.snapId} (seq=${res.seq}, ${res.sigAlg})\n`);
+      return 0;
+    } finally {
+      vk.wipe();
+    }
+  }
+
+  if (sub === "discard-proposal") {
+    const [storeSpec, snapId] = pos;
+    if (!storeSpec || !snapId) {
+      throw makeVaultCliError("Usage: fs discard-proposal <store> --key <file> <snapId>", 2);
+    }
+    const store = storeMod.openStore(storeSpec, { token: flags.token || "" });
+    const vk = await resolveAuthFromFlags(flags, treeMod, { allowLease: false });
+    try {
+      const head = await store.getHead("main");
+      if (head) await treeMod.verifyAndReadSnapshot(store, head, { vaultKey: vk, allowProposal: false });
+      await treeMod.discardProposal(store, snapId);
+      if (flags.json) process.stdout.write(JSON.stringify({ ok: true, discardedProposal: snapId }, null, 2) + "\n");
+      else process.stdout.write(`DISCARDED PROPOSAL ${snapId}\n`);
       return 0;
     } finally {
       vk.wipe();

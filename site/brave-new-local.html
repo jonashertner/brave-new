@@ -77,7 +77,7 @@ button,input,textarea,select{font-family:inherit;color:inherit}button,a{-webkit-
 @media(forced-colors:active){.stage-backdrop{display:none}.paper-card,.seg-capsule,.rail-btn,.btn-primary,.btn-outline{border:1.5px solid ButtonText}}
 @media print{.stage-backdrop,.topbar,.foot,.seg-capsule,.skip-link,button{display:none!important}}
 
-/* brave.new v1.0.0 Swiss Optical Instrument Secondary Views, Composer Drawers, Sealed Receipt & Modals */
+/* brave.new v2.0.1 Swiss Optical Instrument Secondary Views, Composer Drawers, Sealed Receipt & Modals */
 .stack{display:flex;flex-direction:column;gap:12px}.row{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
 .body-muted{color:var(--ink-2);font-size:13.5px;line-height:1.55}.label-sm{font-size:12.5px;font-weight:500;color:var(--ink)}
 .room-method{width:min(clamp(560px,48vw,680px),100%);max-height:100%;margin:0 auto;display:flex;flex-direction:column}
@@ -127,10 +127,12 @@ button,input,textarea,select{font-family:inherit;color:inherit}button,a{-webkit-
 .seal-slot{width:48px;height:48px;flex:none}
 .seal-copy{display:flex;flex-direction:column;gap:4px;min-width:0}
 .seal-pills{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:2px}
-.pill-verd,.pill-jade,.pill-burn,.pill-code{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:7px;font-size:11px;font-weight:500;border:1px solid var(--line-s)}
+.pill-verd,.pill-jade,.pill-burn,.pill-code,.pill-warn{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:7px;font-size:11px;font-weight:500;border:1px solid var(--line-s)}
 .pill-verd,.pill-jade{background:var(--verd-bg);color:var(--verd);border-color:rgba(26,92,75,.28)}
 .pill-code{background:var(--surface-well);color:var(--ink-2)}
 .pill-burn{background:var(--burn-bg);color:var(--burn);border-color:rgba(154,46,34,.28)}
+.pill-warn{background:rgba(154,94,20,.10);color:#7A490C;border-color:rgba(154,94,20,.30)}
+:root[data-theme="dark"] .pill-warn,:root[data-sealed="true"] .pill-warn{background:rgba(218,162,76,.14);color:#E2B366;border-color:rgba(218,162,76,.34)}
 .dot-jade,.dot-verd,.dot-burn{width:6px;height:6px;border-radius:50%;display:inline-block;flex:none}
 .dot-jade,.dot-verd{background:var(--verd)}
 .dot-burn{background:var(--burn)}
@@ -181,7 +183,7 @@ textarea.input{height:auto;min-height:82px;padding:10px 12px;resize:vertical}
 .suite-card-title{font-size:12.5px;font-weight:500;color:var(--ink);letter-spacing:-.01em}
 .suite-card-sub{font-size:11px;line-height:1.38;color:var(--ink-2)}
 .mode-seg{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:3px;border-radius:9px;background:var(--surface-well);border:1px solid var(--line)}
-.mode-seg-btn{height:30px;border:0;border-radius:7px;background:transparent;font-size:11.5px;color:var(--ink-2);transition:background-color .16s ease,color .16s ease}
+.mode-seg-btn{height:30px;padding:0 5px;border:0;border-radius:7px;background:transparent;font-size:11.5px;white-space:nowrap;color:var(--ink-2);transition:background-color .16s ease,color .16s ease}
 .mode-seg-btn.is-on{background:var(--surface-strong);color:var(--ink);font-weight:500;box-shadow:0 1px 3px rgba(0,0,0,.07)}
 
 .qr-panel{display:flex;align-items:center;gap:12px;padding:11px;border-radius:10px;background:var(--surface-well);border:1px solid var(--line)}
@@ -355,10 +357,16 @@ body{position:relative}
 .fs-entry-size{flex:none;white-space:nowrap}
 .fs-row-btns{display:flex;align-items:center;gap:4px;flex:none}
 .fs-inline-ren{flex:1;min-width:100px;height:30px;font-size:12.5px}
+.fs-ren-wrap{flex:1;min-width:120px;display:flex;flex-direction:column;gap:4px}
+.fs-ren-err{font-size:11.5px;color:var(--burn);line-height:1.35}
 .fs-del-btn:hover{color:var(--burn);border-color:var(--burn)}
+.fs-session-note{padding:9px 11px;border-radius:9px;background:var(--surface-well);border:1px solid var(--line-s);font-size:12px;line-height:1.45;color:var(--ink-2)}
+.fs-lock-confirm{display:flex;flex-direction:column;gap:9px;padding:11px 13px;border-radius:10px;background:var(--burn-bg);border:1px solid rgba(154,46,34,.28);font-size:12.5px;line-height:1.48;color:var(--ink)}
 .fs-hist-list{display:flex;flex-direction:column;gap:6px}
 .fs-grid-2{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px}
-.fs-field-col{gap:5px}
+.fs-grid-2-lease{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:8px 10px}
+.fs-field-col{gap:5px;min-width:0}
+.fs-lease-item{padding:9px 11px;border-radius:9px;background:var(--surface-strong);border:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
 .fs-hist-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 9px;border-radius:8px;background:var(--surface-strong);border:1px solid var(--line)}
 .fs-hist-info{display:flex;flex-direction:column;gap:2px;min-width:0}
 .fs-seq{font-size:11px;color:var(--verd)}
@@ -442,7 +450,16 @@ body{position:relative}
   .cmp-table{font-size:11.5px}
   .fs-filter{width:100%}
   .fs-row{flex-wrap:wrap}
-  .fs-grid-2{grid-template-columns:1fr}
+  .fs-grid-2,.fs-grid-2-lease{grid-template-columns:1fr}
+}
+@media(max-width:560px){
+  .fs-row{flex-direction:column;align-items:stretch;gap:6px;padding:8px 9px}
+  .fs-entry-btn{width:100%;padding:2px 0}
+  .fs-entry-name{white-space:normal;overflow-wrap:anywhere}
+  .fs-row-btns{width:100%;justify-content:flex-end;flex-wrap:wrap;gap:6px;padding-top:5px;border-top:1px solid var(--line)}
+}
+@media(max-width:340px){
+  .mode-seg{grid-template-columns:repeat(2,1fr)}
 }
 @media(max-width:390px){
   :root{--shell-px:12px}
@@ -535,7 +552,7 @@ body{position:relative}
   .print-note{margin-top:12px;font-size:11px;color:#000}
 }
 </style>
-<script type="application/ld+json" id="brave-offline-manifest">{"@context":"urn:brave-new:offline-manifest:v1","name":"brave.new offline edition","version":"1.0.0","zeroNetwork":true,"csp":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none';","capabilities":["bne2-dual-cipher-xchacha20-aes256gcm","argon2id-rfc9106","pivault2-5-family-sovereign","shamir-gf256-k-of-n","otp-2-of-2-information-theoretic","zero-knowledge-offline-file-inspector","printable-paper-recovery-cards","self-test-kats"],"formatPortability":["brave-new-online","brave-new-local-html","brave-cli-mjs","stdio-mcp-offline"]}</script>
+<script type="application/ld+json" id="brave-offline-manifest">{"@context":"urn:brave-new:offline-manifest:v1","name":"brave.new offline edition","version":"2.0.1","zeroNetwork":true,"csp":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none';","capabilities":["bne2-dual-cipher-xchacha20-aes256gcm","argon2id-rfc9106","pivault2-5-family-sovereign","shamir-gf256-k-of-n","otp-2-of-2-information-theoretic","zero-knowledge-offline-file-inspector","printable-paper-recovery-cards","self-test-kats"],"formatPortability":["brave-new-online","brave-new-local-html","brave-cli-mjs","stdio-mcp-offline"]}</script>
 </head>
 <body>
 <a href="#lock-note" class="skip-link">Skip to composer</a>
@@ -741,7 +758,7 @@ body{position:relative}
 </main>
 <footer class="foot"><div class="foot-inner">
 <button type="button" id="about-btn" class="foot-by foot-btn" aria-haspopup="dialog" aria-controls="about-dialog">About brave.new</button>
-<p class="foot-links-row"><span>Offline edition · Zero network · v1.0.1</span></p>
+<p class="foot-links-row"><span>Offline edition · Zero network · v2.0.1</span></p>
 </div></footer>
 </div>
 <dialog id="about-dialog" class="modal modal-about" aria-labelledby="about-title"><div class="modal-head"><h2 id="about-title" class="modal-title">About brave.new</h2><button type="button" id="about-close" class="icon-btn" aria-label="Close">×</button></div><div id="about-body" class="modal-body">

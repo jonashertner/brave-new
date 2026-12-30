@@ -132,9 +132,10 @@ const bneTreeSrc = wrapEsModule(readRoot("protocol/bne-tree.mjs"), "BNE_TREE", [
   "verifyVaultDag", "vaultLog", "verifyLeaseAuthBlock", "mintLease", "parseAndVerifyLease",
   "loadWritableTree", "createEmptyDirNode", "persistWritableTree", "applyMutationListToTree",
   "initVault", "listPath", "treeView", "readFile", "statPath", "searchFiles", "commitVaultMutations",
-  "putFile", "makeDir", "removePath", "movePath", "copyPath", "addLocalPath",
-  "proposeWriteWithLease", "flattenReadableTree", "listProposals", "acceptProposal",
-  "exportSubtreeOffline", "extractOfflineArchive",
+  "putFile", "makeDir", "removePath", "movePath", "copyPath", "restoreSnapshot", "addLocalPath",
+  "getRevocationState", "revokeLease", "rotateSubtreeKeys",
+  "proposeWriteWithLease", "flattenReadableTree", "listProposals", "discardProposal", "acceptProposal",
+  "inspectOfflineArchiveHeader", "exportSubtreeOffline", "extractOfflineArchive",
 ]);
 
 const bneSyncSrc = wrapEsModule(readRoot("protocol/bne-sync.mjs"), "BNE_SYNC", [
@@ -238,7 +239,7 @@ const coreSrc = fs.readFileSync(path.join(__dirname, "cli-core.mjs"), "utf8");
 
 const out = `#!/usr/bin/env node
 /**
- * brave-cli.mjs v1.0.0 (Single-File Zero-Dependency CLI + Local Server + Stdio MCP)
+ * brave-cli.mjs v2.0.1 (Single-File Zero-Dependency CLI + Local Server + Stdio MCP)
  * Pure Node.js stdlib only. Zero npm install. Zero external network calls on offline/local ops.
  */
 

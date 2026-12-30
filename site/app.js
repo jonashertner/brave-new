@@ -1,4 +1,4 @@
-// brave.new v1.0.1 Swiss Optical Instrument Controller
+// brave.new v2.0.1 Swiss Optical Instrument Controller
 const ENC=new TextEncoder(),MAX=50*1024*1024,MD=["burn","1h","24h","7d","offline"],RMS=["send","open","receive","files","verify","method"];
 const fmt=n=>n<1024?`${n} B`:n<1048576?`${(n/1024).toFixed(1)} KB`:n<1073741824?`${(n/1048576).toFixed(2)} MB`:`${(n/1073741824).toFixed(2)} GB`;
 const fsz=f=>typeof f.size==="number"?f.size:f.bytes instanceof Uint8Array?f.bytes.byteLength:0;
@@ -7,7 +7,7 @@ const D=document,R=D.documentElement,$=i=>D.getElementById(i),on=(i,e,f)=>$(i)?.
 const tx=(i,v)=>{const e=$(i);if(e)e.textContent=v;},hd=(i,v)=>{const e=$(i);if(e)e.hidden=v;};
 const flow=()=>import("./seal-flow.js"),ag=()=>import("./agents.js"),auth=()=>import("./safety-auth.js");
 const noteEl=$("note-input"),burnTr=$("burn-trigger"),burnMu=$("burn-menu"),pi=$("pass-input"),pt=$("pass-toggle"),pr=$("pass-reveal"),ss=$("sealed-state"),cs=$("composer-state"),ptg=$("p2p-toggle"),sg=$("sign-toggle"),si=$("sign-info"),BL={burn:"Burns after 1 open","1h":"1 hour","24h":"24 hours","7d":"7 days",offline:"Offline file"};
-const st={room:"send",mode:"burn",kdfProfile:1,dualCipher:true,signEnabled:false,senderIdentity:null,p2p:false,autoP2p:false,files:[],last:null,openCleanup:null,openId:null,recvKey:null,recvCtrl:null,filesCtrl:null,drag:0,verifyLoaded:false,methodLoaded:false,pwa:null,pwaReady:false,theme:"light",sealed:false};
+const st={room:"send",mode:"burn",kdfProfile:1,dualCipher:true,signEnabled:false,senderIdentity:null,p2p:false,autoP2p:false,files:[],last:null,openCleanup:null,openId:null,recvKey:null,recvCtrl:null,filesCtrl:null,filesLoading:false,drag:0,verifyLoaded:false,methodLoaded:false,pwa:null,pwaReady:false,theme:"light",sealed:false};
 let busy=false,loading=0,gen=0,sealAc=null,vc=0;
 const onPad=()=>st.room==="send"&&ss.hidden,isP2p=()=>st.mode!=="offline"&&(st.p2p||st.autoP2p),fine=()=>globalThis.matchMedia?.("(pointer:fine)")?.matches;
 const err=m=>{tx("send-error",m||"");hd("send-error",!m);},hideFb=()=>hd("fallback-box",true);
@@ -23,7 +23,7 @@ const setSealed=f=>{st.sealed=Boolean(f);st.sealed?R.dataset.sealed="true":delet
 st.setSealed=f=>setSealed(f&&st.room==="send");
 try{setTheme(sessionStorage.getItem("brave-theme")==="dark"?"dark":"light");}catch{setTheme("light");}
 on("theme-toggle","click",()=>{const n=st.theme==="dark"?"light":"dark";setTheme(n);try{sessionStorage.setItem("brave-theme",n);}catch{}});
-const sw=navigator.serviceWorker;if(sw){const hc=Boolean(sw.controller);let rl=0;sw.addEventListener("controllerchange",()=>{if(hc&&!rl&&!loading&&onPad()&&!noteEl.value&&!st.files.length&&!pi.value&&!st.signEnabled&&!busy&&!st.openCleanup&&!st.openId&&!st.recvCtrl){rl=1;location.reload();}});sw.register("/sw.js").then(r=>r?.update?.().catch(()=>{})).catch(()=>{});sw.ready?.then(()=>{st.pwaReady=true;}).catch(()=>{});}
+const sw=navigator.serviceWorker;if(sw){const hc=Boolean(sw.controller);let rl=0;sw.addEventListener("controllerchange",()=>{if(hc&&!rl&&!loading&&onPad()&&!noteEl.value&&!st.files.length&&!pi.value&&!st.signEnabled&&!busy&&!st.openCleanup&&!st.openId&&!st.recvCtrl&&!st.filesCtrl){rl=1;location.reload();}});sw.register("/sw.js").then(r=>r?.update?.().catch(()=>{})).catch(()=>{});sw.ready?.then(()=>{st.pwaReady=true;}).catch(()=>{});}
 won("beforeinstallprompt",e=>{e.preventDefault();st.pwa=e;});won("appinstalled",()=>{st.pwa=null;});
 const syncOn=()=>{if(navigator.onLine===false&&st.mode!=="offline"&&ss.hidden)setMode("offline");};
 won("offline",syncOn);won("online",syncOn);
@@ -75,7 +75,7 @@ err("");hideFb();tx("file-chips","");hd("file-chips",true);setMode(st.mode);setV
 function disposeAll(){dropOpen();dropRecv();try{st.filesCtrl?.dispose?.();}catch{}st.filesCtrl=null;$("open-mount")?.replaceChildren();$("receive-mount")?.replaceChildren();$("files-mount")?.replaceChildren();st.mode="burn";resetToSend();}
 won("pagehide",disposeAll);st.onNewDrop=()=>resetToSend({keepSign:true});
 const goHome=()=>location.pathname!=="/"&&history.pushState(null,"","/"),clearOpen=()=>{st.openCleanup=st.openId=null;},toSend=()=>goRoom("send"),reopenHub=()=>{dropOpen();ldR("open");};
-const ldR=(k,x={})=>{setView(k==="drop"||k==="p2p"?"open":k);const g=gen;return flow().then(m=>m.loadRoomView(k,{$,st,setView,goHome,dropOpen,dropRecv,clearOpen,toSend,reopenHub,openReceive:(id=null,fo=false,fs=false)=>ldR("receive",{id,focusOpen:fo,focusSend:fs}),openP2p:id=>ldR("p2p",{id}),openVerify:()=>ldR("verify"),openHub:(f=null)=>ldR("open",{file:f}),isStale:()=>g!==gen,...x}));};
+const ldR=(k,x={})=>{setView(k==="drop"||k==="p2p"?"open":k);const g=gen;return flow().then(m=>m.loadRoomView(k,{$,st,setView,goHome,dropOpen,dropRecv,clearOpen,toSend,reopenHub,openReceive:(id=null,fo=false,fs=false)=>ldR("receive",{id,focusOpen:fo,focusSend:fs}),openP2p:id=>ldR("p2p",{id}),openVerify:()=>ldR("verify"),openHub:(f=null)=>ldR("open",{file:f}),openFiles:(o={})=>ldR("files",o),isStale:()=>g!==gen,...x}));};
 const goRoom=r=>{if(r==="send"){goHome();setView("send");if(!st.sealed&&fine())noteEl.focus();}else if(r===st.room&&location.pathname==="/")return;else ldR(r);};
 on("brand-link","click",e=>{e.preventDefault();goRoom("send");});
 on("send-to-addr-btn","click",()=>ldR("receive",{focusSend:true}));
@@ -124,7 +124,7 @@ if(e.key>="1"&&e.key<="6"){e.preventDefault();goRoom(RMS[Number(e.key)-1]);}
 else if(t?.matches?.('[role="tab"]')&&(e.key==="ArrowLeft"||e.key==="ArrowRight")){const tabs=[...((t.closest?.('[role="tablist"]')||t.parentNode)?.querySelectorAll('[role="tab"]')||[])];if(tabs.length>1){e.preventDefault();const b=tabs[(tabs.indexOf(t)+(e.key==="ArrowRight"?1:-1)+tabs.length)%tabs.length];b.click();b.focus();}}
 });
 if(navigator.modelContext?.registerTool)ag().then(m=>m.registerWebMcp({$,st,noteEl,resetToSend,disposeAll,setMode,checkCap,handleSeal})).catch(()=>{});
-window.launchQueue?.setConsumer?.(async lp=>{const h=lp?.files?.[0];if(h)try{await ldR("open",{file:await h.getFile()});}catch{}});
+window.launchQueue?.setConsumer?.(async lp=>{const h=lp?.files?.[0];if(h)try{const f=await h.getFile();if(/\.bravefs$/i.test(f.name))await ldR("files",{archiveFile:f});else await ldR("open",{file:f});}catch{}});
 async function route(){
 const p=location.pathname,ms=/^\/s\/([A-Za-z0-9_-]{12,64})\/?$/.exec(p),mt=/^\/to\/([A-Za-z0-9_-]{12,64})\/?$/.exec(p),mp=/^\/p\/([A-Za-z0-9_-]{12,64})\/?$/.exec(p);
 if(ms){await ldR("drop",{id:ms[1]});return;}

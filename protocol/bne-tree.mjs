@@ -39,6 +39,71 @@ const MAX_OFFLINE_ARCHIVE_FILES = 100_000;
 const BIDI_CONTROL_RE = /[\u202a-\u202e\u2066-\u2069]/;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
 
+// Per-store serialized async write mutex preventing lost concurrent updates
+const STORE_WRITE_QUEUES = new WeakMap();
+function withStoreWriteLock(store, fn) {
+  if (!store || typeof store !== "object") return Promise.resolve().then(fn);
+  const prev = STORE_WRITE_QUEUES.get(store) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  STORE_WRITE_QUEUES.set(store, next.catch(() => {}));
+  return next;
+}
+
+function extractRevocationState(meta) {
+  const revokedLeaseIds = Array.isArray(meta?.revokedLeaseIds)
+    ? [...new Set(meta.revokedLeaseIds.filter((x) => typeof x === "string" && LEASE_ID_RE.test(x)))].sort()
+    : [];
+  const revokedSubtrees = {};
+  if (meta?.revokedSubtrees && typeof meta.revokedSubtrees === "object") {
+    for (const [k, v] of Object.entries(meta.revokedSubtrees)) {
+      const ts = Number(v);
+      if (typeof k === "string" && k.startsWith("/") && Number.isFinite(ts) && ts > 0) {
+        revokedSubtrees[k] = ts;
+      }
+    }
+  }
+  return { revokedLeaseIds, revokedSubtrees };
+}
+
+function isLeaseRevokedByMeta(meta, leaseAuth) {
+  if (!meta || !leaseAuth) return false;
+  const rev = extractRevocationState(meta);
+  if (rev.revokedLeaseIds.includes(leaseAuth.leaseId)) return true;
+  const scope = normalizeVaultPath(leaseAuth.subtreePath);
+  const issuedAtMs = Number(leaseAuth.issuedAtMs || 0);
+  for (const [revPath, revMs] of Object.entries(rev.revokedSubtrees)) {
+    if (revPath === "/" || scope === revPath || scope.startsWith(revPath + "/")) {
+      if (issuedAtMs <= revMs) return true;
+    }
+  }
+  return false;
+}
+
+function collectAncestorDirs(vaultPath, outSet) {
+  const segs = splitVaultPath(vaultPath);
+  for (let i = 1; i < segs.length; i++) {
+    outSet.add("/" + segs.slice(0, i).join("/"));
+  }
+}
+
+function allocateProposalConflictPath(originalPath, shortId, occupiedFiles, allPaths, occupiedDirs) {
+  const dir = path.posix.dirname(originalPath);
+  const base = path.posix.basename(originalPath);
+  const dot = base.lastIndexOf(".");
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  const ext = dot > 0 ? base.slice(dot) : "";
+  let counter = 1;
+  while (true) {
+    const suffix = counter === 1 ? shortId : `${shortId}-${counter}`;
+    const name = `${stem}.proposal-${suffix}${ext}`;
+    const cand = dir === "/" ? `/${name}` : `${dir}/${name}`;
+    if (!occupiedFiles.has(cand) && !allPaths.has(cand) && !occupiedDirs.has(cand)) {
+      return cand;
+    }
+    counter++;
+  }
+}
+
 const ED25519_PKCS8_PREFIX = new Uint8Array([
   0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ]);
@@ -535,26 +600,28 @@ function decodeCrockford32(str, expectedByteLen) {
   return out;
 }
 
-export function formatVaultPaperSeed(masterSeed32) {
+export function formatVaultPaperSeed(masterSeed32, { sigMode = "hybrid" } = {}) {
   if (!(masterSeed32 instanceof Uint8Array) || masterSeed32.byteLength !== 32) {
     throw new Error("masterSeed must be 32 bytes");
   }
-  const chk = sha256Bytes(concatBytes(ENC.encode("BRAVEFS-SEED-V1:"), masterSeed32)).subarray(0, 4);
+  const tag = sigMode === "ed25519" ? "BRAVEFS-SEED-V1E" : "BRAVEFS-SEED-V1";
+  const chk = sha256Bytes(concatBytes(ENC.encode(`${tag}:`), masterSeed32)).subarray(0, 4);
   const full = concatBytes(masterSeed32, chk);
   const raw = encodeCrockford32(full);
   full.fill(0);
-  return `BRAVEFS-SEED-V1-${raw.match(/.{1,4}/g).join("-")}`;
+  return `${tag}-${raw.match(/.{1,4}/g).join("-")}`;
 }
 
 export function parseVaultPaperSeed(seedStr) {
   const clean = String(seedStr || "").trim();
-  const m = /^BRAVEFS-SEED-V1[\s-]+([0-9A-Za-z-\s]+)$/i.exec(clean);
+  const m = /^(BRAVEFS-SEED-V1E?)[\s-]+([0-9A-Za-z-\s]+)$/i.exec(clean);
   if (!m) throw new Error("Invalid bravefs paper seed (expected BRAVEFS-SEED-V1-...)");
-  const full = decodeCrockford32(m[1], 36);
+  const tag = m[1].toUpperCase();
+  const full = decodeCrockford32(m[2], 36);
   const seed32 = full.slice(0, 32);
   const gotChk = full.slice(32, 36);
   full.fill(0);
-  const expChk = sha256Bytes(concatBytes(ENC.encode("BRAVEFS-SEED-V1:"), seed32)).subarray(0, 4);
+  const expChk = sha256Bytes(concatBytes(ENC.encode(`${tag}:`), seed32)).subarray(0, 4);
   if (!ctEq(gotChk, expChk)) {
     seed32.fill(0);
     throw new Error("bravefs paper seed checksum mismatch (check for typos)");
@@ -580,7 +647,7 @@ export async function deriveVaultIdentityFromSeed(masterSeed32, { label = "", si
   const vaultMetaKey = await dualKdf32("bne-tree/v1/meta-key:", vaultIdUtf8, seed);
   const fpDigest = sha256Bytes(concatBytes(ENC.encode("BNE-TREE-VAULT-V1:"), edKp.pubBytes, slhKp.pk));
   const safetyWords = deps.safetyAuth.formatSafetyPhrase(fpDigest);
-  const paperSeed = formatVaultPaperSeed(seed);
+  const paperSeed = formatVaultPaperSeed(seed, { sigMode: sigMode === "ed25519" ? "ed25519" : "hybrid" });
 
   let cachedPqIdentity = null;
   async function getPqIdentity() {
@@ -703,23 +770,25 @@ export async function recoverVaultKeyFromShares(shares, { label = "", sigMode = 
   }
 }
 
-export async function loadVaultKey(keyInput, { passphrase = "" } = {}) {
+export async function loadVaultKey(keyInput, { passphrase = "", sigMode = null } = {}) {
   if (keyInput && typeof keyInput === "object" && keyInput.kind === "vault-owner") {
     return keyInput;
   }
   const deps = await loadTreeDeps();
   let text = "";
+  const effectiveSeedSigMode = sigMode || "hybrid";
   if (Array.isArray(keyInput)) {
-    return (await recoverVaultKeyFromShares(keyInput)).vaultKey;
+    return (await recoverVaultKeyFromShares(keyInput, { sigMode: effectiveSeedSigMode })).vaultKey;
   }
   if (keyInput instanceof Uint8Array || Buffer.isBuffer(keyInput)) {
     text = DEC.decode(keyInput).trim();
   } else {
     const s = String(keyInput || "").trim();
     if (!s) throw new Error("bravefs key path, JSON, or BRAVEFS-SEED-V1 paper seed is required");
-    if (/^BRAVEFS-SEED-V1[\s-]/i.test(s)) {
+    if (/^BRAVEFS-SEED-V1E?[\s-]/i.test(s)) {
       const seed = parseVaultPaperSeed(s);
-      try { return await deriveVaultIdentityFromSeed(seed); }
+      const seedMode = sigMode || (/^BRAVEFS-SEED-V1E[\s-]/i.test(s) ? "ed25519" : "hybrid");
+      try { return await deriveVaultIdentityFromSeed(seed, { sigMode: seedMode }); }
       finally { seed.fill(0); }
     }
     if (s.startsWith("{")) {
@@ -731,9 +800,10 @@ export async function loadVaultKey(keyInput, { passphrase = "" } = {}) {
     }
   }
 
-  if (/^BRAVEFS-SEED-V1[\s-]/i.test(text)) {
+  if (/^BRAVEFS-SEED-V1E?[\s-]/i.test(text)) {
     const seed = parseVaultPaperSeed(text);
-    try { return await deriveVaultIdentityFromSeed(seed); }
+    const seedMode = sigMode || (/^BRAVEFS-SEED-V1E[\s-]/i.test(text) ? "ed25519" : "hybrid");
+    try { return await deriveVaultIdentityFromSeed(seed, { sigMode: seedMode }); }
     finally { seed.fill(0); }
   }
 
@@ -756,7 +826,7 @@ export async function loadVaultKey(keyInput, { passphrase = "" } = {}) {
   try {
     const vk = await deriveVaultIdentityFromSeed(seed, {
       label: inner.label || "",
-      sigMode: inner.sigMode || "hybrid",
+      sigMode: sigMode || inner.sigMode || "hybrid",
     });
     if (inner.vaultId && vk.vaultId !== inner.vaultId) {
       vk.wipe();
@@ -1117,12 +1187,24 @@ export async function createCommitSnapshot(
     authorNote = "",
     timestamp = new Date().toISOString(),
     sigMode = null,
+    revokedLeaseIds = null,
+    revokedSubtrees = null,
   }
 ) {
   const mode = sigMode || vaultKey.sigMode || "hybrid";
   const dk = await deriveDirKeys(rootDirWriteKey, vaultKey.vaultId);
   try {
     const treeHash = await computeTreeHash(store, rootObjId, dk.dirReadKey, { vaultId: vaultKey.vaultId });
+    const cleanRevIds = Array.isArray(revokedLeaseIds)
+      ? [...new Set(revokedLeaseIds.filter((x) => typeof x === "string" && LEASE_ID_RE.test(x)))].sort()
+      : [];
+    const cleanRevSub = {};
+    if (revokedSubtrees && typeof revokedSubtrees === "object") {
+      for (const [k, v] of Object.entries(revokedSubtrees)) {
+        const ts = Number(v);
+        if (typeof k === "string" && k.startsWith("/") && Number.isFinite(ts) && ts > 0) cleanRevSub[k] = ts;
+      }
+    }
     const metaPayload = {
       v: 1,
       vaultId: vaultKey.vaultId,
@@ -1130,6 +1212,8 @@ export async function createCommitSnapshot(
       deviceId: String(deviceId || "local").slice(0, 64),
       authorNote: String(authorNote || "").slice(0, 512),
       rootDirWriteKeyHex: dk.dirWriteKeyHex,
+      ...(cleanRevIds.length ? { revokedLeaseIds: cleanRevIds } : {}),
+      ...(Object.keys(cleanRevSub).length ? { revokedSubtrees: cleanRevSub } : {}),
     };
     const metaObj = await sealObject(OBJ_KIND_SNAP_META, ENC.encode(canonicalJson(metaPayload)), vaultKey.vaultMetaKey);
     await store.putObj(metaObj.objId, metaObj.ciphertext);
@@ -1483,6 +1567,49 @@ export async function verifyVaultDag(store, vaultKey, { headSnapId = null } = {}
   };
 }
 
+function sortVaultLogRecords(seen, head) {
+  const inDeg = new Map();
+  for (const id of seen.keys()) inDeg.set(id, 0);
+  for (const rec of seen.values()) {
+    for (const pid of rec.snap.parentSnapIds || []) {
+      if (seen.has(pid)) inDeg.set(pid, (inDeg.get(pid) || 0) + 1);
+    }
+  }
+  const ready = [];
+  for (const [id, deg] of inDeg.entries()) {
+    if (deg === 0) ready.push(id);
+  }
+  const cmp = (idA, idB) => {
+    if (idA === head) return -1;
+    if (idB === head) return 1;
+    const a = seen.get(idA);
+    const b = seen.get(idB);
+    if (a.snap.kind !== b.snap.kind) return a.snap.kind === "commit" ? -1 : 1;
+    if (b.snap.seq !== a.snap.seq) return b.snap.seq - a.snap.seq;
+    return String(b.meta?.timestamp || "").localeCompare(String(a.meta?.timestamp || ""));
+  };
+  const ordered = [];
+  while (ready.length > 0) {
+    ready.sort(cmp);
+    const id = ready.shift();
+    ordered.push(seen.get(id));
+    const rec = seen.get(id);
+    for (const pid of rec.snap.parentSnapIds || []) {
+      if (!inDeg.has(pid)) continue;
+      const nd = inDeg.get(pid) - 1;
+      inDeg.set(pid, nd);
+      if (nd === 0) ready.push(pid);
+    }
+  }
+  if (ordered.length < seen.size) {
+    const added = new Set(ordered.map((r) => r.snapId));
+    const rest = [...seen.values()].filter((r) => !added.has(r.snapId));
+    rest.sort((a, b) => cmp(a.snapId, b.snapId));
+    ordered.push(...rest);
+  }
+  return ordered;
+}
+
 export async function vaultLog(store, vaultKey, { headSnapId = null, limit = 50 } = {}) {
   const head = headSnapId || (await store.getHead("main"));
   if (!head) return [];
@@ -1501,11 +1628,11 @@ export async function vaultLog(store, vaultKey, { headSnapId = null, limit = 50 
       }
     }
   }
-  return [...seen.values()]
-    .sort((a, b) => (b.snap.seq - a.snap.seq) || (String(b.meta?.timestamp || "").localeCompare(String(a.meta?.timestamp || ""))))
+  return sortVaultLogRecords(seen, head)
     .slice(0, limit)
     .map((r) => ({
       snapId: r.snapId,
+      isCurrent: r.snapId === head,
       kind: r.snap.kind,
       seq: r.snap.seq,
       parentSnapIds: r.snap.parentSnapIds,
@@ -2108,6 +2235,18 @@ export async function applyMutationListToTree(store, rootNode, mutations) {
       if (!srcNode) throw new Error(`Source not found: ${fromNorm}`);
       const dstParent = ensureParentDirNode(rootNode, toSegs, true);
       const dstName = toSegs[toSegs.length - 1];
+      const dstExisting = dstParent.children.get(dstName);
+      if (dstExisting) {
+        if (!m.overwrite) {
+          throw new Error(`Destination already exists: ${toNorm}`);
+        }
+        if (dstExisting.kind === "dir" && (srcNode.kind !== "dir" || dstExisting.children.size > 0)) {
+          throw new Error(`Cannot overwrite folder: ${toNorm}`);
+        }
+        if (srcNode.kind === "dir" && dstExisting.kind !== "dir") {
+          throw new Error(`Cannot overwrite file with folder: ${toNorm}`);
+        }
+      }
 
       const cloneNode = (n) => {
         if (n.kind === "file") return { ...n, name: dstName };
@@ -2139,27 +2278,29 @@ export async function applyMutationListToTree(store, rootNode, mutations) {
 // ===========================================================================
 
 export async function initVault(store, vaultKey, { deviceId = "local", authorNote = "Initialize vault", sigMode = null } = {}) {
-  const existing = await store.getHead("main");
-  if (existing) throw new Error(`Vault already initialized at head ${existing}`);
-  const rootNode = createEmptyDirNode();
-  const rootWritten = await persistWritableTree(store, rootNode, vaultKey.vaultId);
-  const snapRes = await createCommitSnapshot(store, vaultKey, {
-    rootObjId: rootWritten.objId,
-    rootDirWriteKey: rootWritten.dirWriteKeyHex,
-    parentSnapIds: [],
-    seq: 0,
-    deviceId,
-    authorNote,
-    sigMode,
+  return withStoreWriteLock(store, async () => {
+    const existing = await store.getHead("main");
+    if (existing) throw new Error(`Vault already initialized at head ${existing}`);
+    const rootNode = createEmptyDirNode();
+    const rootWritten = await persistWritableTree(store, rootNode, vaultKey.vaultId);
+    const snapRes = await createCommitSnapshot(store, vaultKey, {
+      rootObjId: rootWritten.objId,
+      rootDirWriteKey: rootWritten.dirWriteKeyHex,
+      parentSnapIds: [],
+      seq: 0,
+      deviceId,
+      authorNote,
+      sigMode,
+    });
+    await store.putHead("main", snapRes.snapId, { expectedPrevSnapId: null });
+    return {
+      vaultId: vaultKey.vaultId,
+      headSnapId: snapRes.snapId,
+      rootObjId: rootWritten.objId,
+      sigAlg: snapRes.snap.sigAlg,
+      safetyWords: vaultKey.safetyWords,
+    };
   });
-  await store.putHead("main", snapRes.snapId);
-  return {
-    vaultId: vaultKey.vaultId,
-    headSnapId: snapRes.snapId,
-    rootObjId: rootWritten.objId,
-    sigAlg: snapRes.snap.sigAlg,
-    safetyWords: vaultKey.safetyWords,
-  };
 }
 
 export async function listPath(store, authContext, vaultPath = "/", { nowMs = Date.now() } = {}) {
@@ -2308,31 +2449,36 @@ export async function commitVaultMutations(
   mutations,
   { deviceId = "local", authorNote = "", sigMode = null, extraParents = [] } = {}
 ) {
-  const head = await store.getHead("main");
-  if (!head) throw new Error("Vault not initialized (run vault init first)");
-  const rec = await verifyAndReadSnapshot(store, head, { vaultKey, allowProposal: false });
-  const rootTree = await loadWritableTree(store, rec.snap.rootObjId, rec.meta.rootDirWriteKeyHex, vaultKey.vaultId);
-  const ops = await applyMutationListToTree(store, rootTree, mutations);
-  const persisted = await persistWritableTree(store, rootTree, vaultKey.vaultId);
-  const parents = [head, ...extraParents.filter((p) => p && p !== head)];
-  const snapRes = await createCommitSnapshot(store, vaultKey, {
-    rootObjId: persisted.objId,
-    rootDirWriteKey: persisted.dirWriteKeyHex,
-    parentSnapIds: parents,
-    seq: rec.snap.seq + 1,
-    deviceId,
-    authorNote: authorNote || ops.map((o) => `${o.op} ${o.path || o.to}`).slice(0, 3).join(", "),
-    sigMode,
+  return withStoreWriteLock(store, async () => {
+    const head = await store.getHead("main");
+    if (!head) throw new Error("Vault not initialized (run vault init first)");
+    const rec = await verifyAndReadSnapshot(store, head, { vaultKey, allowProposal: false });
+    const rev = extractRevocationState(rec.meta);
+    const rootTree = await loadWritableTree(store, rec.snap.rootObjId, rec.meta.rootDirWriteKeyHex, vaultKey.vaultId);
+    const ops = await applyMutationListToTree(store, rootTree, mutations);
+    const persisted = await persistWritableTree(store, rootTree, vaultKey.vaultId);
+    const parents = [head, ...extraParents.filter((p) => p && p !== head)];
+    const snapRes = await createCommitSnapshot(store, vaultKey, {
+      rootObjId: persisted.objId,
+      rootDirWriteKey: persisted.dirWriteKeyHex,
+      parentSnapIds: parents,
+      seq: rec.snap.seq + 1,
+      deviceId,
+      authorNote: authorNote || ops.map((o) => `${o.op} ${o.path || o.to}`).slice(0, 3).join(", "),
+      sigMode,
+      revokedLeaseIds: rev.revokedLeaseIds,
+      revokedSubtrees: rev.revokedSubtrees,
+    });
+    await store.putHead("main", snapRes.snapId, { expectedPrevSnapId: head });
+    return {
+      snapId: snapRes.snapId,
+      seq: snapRes.snap.seq,
+      rootObjId: persisted.objId,
+      treeHash: snapRes.snap.treeHash,
+      sigAlg: snapRes.snap.sigAlg,
+      operations: ops,
+    };
   });
-  await store.putHead("main", snapRes.snapId);
-  return {
-    snapId: snapRes.snapId,
-    seq: snapRes.snap.seq,
-    rootObjId: persisted.objId,
-    treeHash: snapRes.snap.treeHash,
-    sigAlg: snapRes.snap.sigAlg,
-    operations: ops,
-  };
 }
 
 export async function putFile(store, vaultKey, vaultPath, fileBytes, opts = {}) {
@@ -2353,11 +2499,155 @@ export async function removePath(store, vaultKey, vaultPath, opts = {}) {
 }
 
 export async function movePath(store, vaultKey, fromPath, toPath, opts = {}) {
-  return commitVaultMutations(store, vaultKey, [{ op: "mv", from: fromPath, to: toPath }], opts);
+  return commitVaultMutations(store, vaultKey, [{ op: "mv", from: fromPath, to: toPath, overwrite: Boolean(opts.overwrite) }], opts);
 }
 
 export async function copyPath(store, vaultKey, fromPath, toPath, opts = {}) {
-  return commitVaultMutations(store, vaultKey, [{ op: "cp", from: fromPath, to: toPath }], opts);
+  return commitVaultMutations(store, vaultKey, [{ op: "cp", from: fromPath, to: toPath, overwrite: Boolean(opts.overwrite) }], opts);
+}
+
+export async function restoreSnapshot(
+  store,
+  vaultKey,
+  targetSnapId,
+  { deviceId = "local", authorNote = "", sigMode = null } = {}
+) {
+  return withStoreWriteLock(store, async () => {
+    const head = await store.getHead("main");
+    if (!head) throw new Error("Vault not initialized");
+    const headRec = await verifyAndReadSnapshot(store, head, { vaultKey, allowProposal: false });
+    const rev = extractRevocationState(headRec.meta);
+    const targetRec = await verifyAndReadSnapshot(store, targetSnapId, { vaultKey, verifyTree: true, allowProposal: false });
+    const restoredTree = await loadWritableTree(store, targetRec.snap.rootObjId, targetRec.meta.rootDirWriteKeyHex, vaultKey.vaultId);
+    markSubtreeDirtyRecursive(restoredTree);
+    const persisted = await persistWritableTree(store, restoredTree, vaultKey.vaultId);
+    const snapRes = await createCommitSnapshot(store, vaultKey, {
+      rootObjId: persisted.objId,
+      rootDirWriteKey: persisted.dirWriteKeyHex,
+      parentSnapIds: [head],
+      seq: headRec.snap.seq + 1,
+      deviceId,
+      authorNote: authorNote || `Restore snapshot #${targetRec.snap.seq} (${targetSnapId.slice(0, 10)})`,
+      sigMode,
+      revokedLeaseIds: rev.revokedLeaseIds,
+      revokedSubtrees: rev.revokedSubtrees,
+    });
+    await store.putHead("main", snapRes.snapId, { expectedPrevSnapId: head });
+    return {
+      snapId: snapRes.snapId,
+      seq: snapRes.snap.seq,
+      restoredFrom: targetSnapId,
+      sigAlg: snapRes.snap.sigAlg,
+    };
+  });
+}
+
+export async function getRevocationState(store, vaultKey) {
+  const head = await store.getHead("main");
+  if (!head) return { revokedLeaseIds: [], revokedSubtrees: {} };
+  const headRec = await verifyAndReadSnapshot(store, head, { vaultKey, allowProposal: false });
+  return extractRevocationState(headRec.meta);
+}
+
+export async function revokeLease(
+  store,
+  vaultKey,
+  {
+    leaseId = "",
+    leaseToken = "",
+    subtreePath = null,
+    rotateKeys = true,
+    revokeSubtreeEpoch = false,
+    deviceId = "local",
+    authorNote = "",
+    sigMode = null,
+    nowMs = Date.now(),
+  } = {}
+) {
+  let targetLeaseId = String(leaseId || "").trim().toLowerCase();
+  let targetSubtree = subtreePath !== null && subtreePath !== undefined && String(subtreePath).trim() !== ""
+    ? normalizeVaultPath(subtreePath)
+    : null;
+
+  if (leaseToken) {
+    const s = String(leaseToken).trim();
+    if (!s.startsWith("BNELEASE1.")) throw new Error("Invalid BNE-LEASE token prefix");
+    const env = JSON.parse(DEC.decode(b64UrlDecode(s.slice("BNELEASE1.".length))));
+    await verifyLeaseAuthBlock(env.auth, env.sig, { expectedVaultKey: vaultKey, skipExpiry: true });
+    targetLeaseId = env.auth.leaseId;
+    if (!targetSubtree) targetSubtree = normalizeVaultPath(env.auth.subtreePath);
+  }
+  if (targetLeaseId && !LEASE_ID_RE.test(targetLeaseId)) {
+    throw new Error("Invalid leaseId (expected 32 lowercase hex characters)");
+  }
+  if (!targetLeaseId && !targetSubtree) {
+    throw new Error("Provide a leaseId, leaseToken, or subtreePath to revoke");
+  }
+
+  return withStoreWriteLock(store, async () => {
+    const head = await store.getHead("main");
+    if (!head) throw new Error("Vault has no main head snapshot");
+    const headRec = await verifyAndReadSnapshot(store, head, { vaultKey, allowProposal: false });
+    const rev = extractRevocationState(headRec.meta);
+    if (targetLeaseId && !rev.revokedLeaseIds.includes(targetLeaseId)) {
+      rev.revokedLeaseIds.push(targetLeaseId);
+      rev.revokedLeaseIds.sort();
+    }
+    const revTs = Math.floor(Number.isFinite(nowMs) ? nowMs : Date.now());
+    if (targetSubtree && (!targetLeaseId || revokeSubtreeEpoch)) {
+      rev.revokedSubtrees[targetSubtree] = Math.max(rev.revokedSubtrees[targetSubtree] || 0, revTs);
+    }
+
+    const rootTree = await loadWritableTree(store, headRec.snap.rootObjId, headRec.meta.rootDirWriteKeyHex, vaultKey.vaultId);
+    let keysRotated = false;
+    if (rotateKeys) {
+      const rotPath = targetSubtree || "/";
+      const segs = splitVaultPath(rotPath);
+      const targetNode = segs.length === 0 ? rootTree : getTreeNodeAt(rootTree, segs);
+      if (targetNode && targetNode.kind === "dir") {
+        markSubtreeDirtyRecursive(targetNode);
+        // Mark ancestor path dirty so parent manifests re-wrap fresh rotated keys all the way to root
+        let cur = rootTree;
+        cur.dirty = true;
+        for (const seg of segs) {
+          cur = cur.children.get(seg);
+          if (cur && cur.kind === "dir") cur.dirty = true;
+        }
+        keysRotated = true;
+      }
+    }
+
+    const persisted = await persistWritableTree(store, rootTree, vaultKey.vaultId);
+    const defaultNote = targetLeaseId
+      ? `Revoke lease ${targetLeaseId.slice(0, 12)}${targetSubtree ? ` (${targetSubtree})` : ""}`
+      : `Rotate folder keys and revoke prior leases (${targetSubtree})`;
+    const snapRes = await createCommitSnapshot(store, vaultKey, {
+      rootObjId: persisted.objId,
+      rootDirWriteKey: persisted.dirWriteKeyHex,
+      parentSnapIds: [head],
+      seq: headRec.snap.seq + 1,
+      deviceId,
+      authorNote: authorNote || defaultNote,
+      sigMode,
+      revokedLeaseIds: rev.revokedLeaseIds,
+      revokedSubtrees: rev.revokedSubtrees,
+    });
+    await store.putHead("main", snapRes.snapId, { expectedPrevSnapId: head });
+    return {
+      snapId: snapRes.snapId,
+      seq: snapRes.snap.seq,
+      sigAlg: snapRes.snap.sigAlg,
+      revokedLeaseId: targetLeaseId || null,
+      subtreePath: targetSubtree,
+      keysRotated,
+      revokedLeaseIds: rev.revokedLeaseIds,
+      revokedSubtrees: rev.revokedSubtrees,
+    };
+  });
+}
+
+export async function rotateSubtreeKeys(store, vaultKey, subtreePath = "/", opts = {}) {
+  return revokeLease(store, vaultKey, { ...opts, subtreePath: normalizeVaultPath(subtreePath), rotateKeys: true, revokeSubtreeEpoch: true });
 }
 
 /**
@@ -2457,131 +2747,133 @@ export async function proposeWriteWithLease(
   mutations,
   { authorNote = "", nowMs = Date.now() } = {}
 ) {
-  if (!leaseCtx || leaseCtx.kind !== "lease") throw new Error("Valid BNE-LEASE context required");
-  leaseCtx.assertNotExpired(nowMs);
-  if (leaseCtx.mode !== "propose-rw") {
-    throw new Error(`Lease ${leaseCtx.leaseId} is read-only (mode=${leaseCtx.mode}); writes rejected`);
-  }
-
-  const scope = normalizeVaultPath(leaseCtx.subtreePath);
-  const scopedMutations = [];
-  for (const m of mutations) {
-    const mapPath = (rawP) => {
-      const norm = normalizeVaultPath(rawP);
-      if (scope === "/") return norm;
-      if (norm === scope) return "/";
-      if (norm.startsWith(scope + "/")) return norm.slice(scope.length);
-      if (String(rawP || "").trim().startsWith("/")) {
-        throw new Error(`Access denied: write path ${norm} is outside leased subtree ${scope}`);
-      }
-      return norm;
-    };
-    if (m.op === "mv" || m.op === "cp") {
-      scopedMutations.push({ ...m, from: mapPath(m.from), to: mapPath(m.to) });
-    } else {
-      scopedMutations.push({ ...m, path: mapPath(m.path) });
+  return withStoreWriteLock(store, async () => {
+    if (!leaseCtx || leaseCtx.kind !== "lease") throw new Error("Valid BNE-LEASE context required");
+    leaseCtx.assertNotExpired(nowMs);
+    if (leaseCtx.mode !== "propose-rw") {
+      throw new Error(`Lease ${leaseCtx.leaseId} is read-only (mode=${leaseCtx.mode}); writes rejected`);
     }
-  }
 
-  const curSubObjId = leaseCtx.workingSubtreeObjId || leaseCtx.subtreeObjId;
-  const curSubWk = leaseCtx.workingSubtreeWriteKey || leaseCtx.subtreeWriteKey;
+    const scope = normalizeVaultPath(leaseCtx.subtreePath);
+    const scopedMutations = [];
+    for (const m of mutations) {
+      const mapPath = (rawP) => {
+        const norm = normalizeVaultPath(rawP);
+        if (scope === "/") return norm;
+        if (norm === scope) return "/";
+        if (norm.startsWith(scope + "/")) return norm.slice(scope.length);
+        if (String(rawP || "").trim().startsWith("/")) {
+          throw new Error(`Access denied: write path ${norm} is outside leased subtree ${scope}`);
+        }
+        return norm;
+      };
+      if (m.op === "mv" || m.op === "cp") {
+        scopedMutations.push({ ...m, from: mapPath(m.from), to: mapPath(m.to) });
+      } else {
+        scopedMutations.push({ ...m, path: mapPath(m.path) });
+      }
+    }
 
-  const subTree = await loadWritableTree(store, curSubObjId, curSubWk, leaseCtx.vaultId);
-  const ops = await applyMutationListToTree(store, subTree, scopedMutations);
-  const persisted = await persistWritableTree(store, subTree, leaseCtx.vaultId);
+    const curSubObjId = leaseCtx.workingSubtreeObjId || leaseCtx.subtreeObjId;
+    const curSubWk = leaseCtx.workingSubtreeWriteKey || leaseCtx.subtreeWriteKey;
 
-  const dk = await deriveDirKeys(persisted.dirWriteKeyHex, leaseCtx.vaultId);
-  let treeHash;
-  try {
-    treeHash = await computeTreeHash(store, persisted.objId, dk.dirReadKey, { vaultId: leaseCtx.vaultId });
-  } finally {
-    dk.dirWriteKey.fill(0);
-    dk.dirReadKey.fill(0);
-    dk.dirWriteWrapKey.fill(0);
-  }
+    const subTree = await loadWritableTree(store, curSubObjId, curSubWk, leaseCtx.vaultId);
+    const ops = await applyMutationListToTree(store, subTree, scopedMutations);
+    const persisted = await persistWritableTree(store, subTree, leaseCtx.vaultId);
 
-  const timestamp = new Date(nowMs).toISOString();
-  const propMeta = {
-    v: 1,
-    vaultId: leaseCtx.vaultId,
-    timestamp,
-    authorNote: String(authorNote || `Lease proposal (${leaseCtx.leaseId.slice(0, 8)})`).slice(0, 512),
-    leaseAuth: leaseCtx.auth,
-    leaseOwnerSig: leaseCtx.ownerSig,
-    subtreePath: scope,
-    baseSnapId: leaseCtx.baseSnapId,
-    baseSubtreeObjId: leaseCtx.subtreeObjId,
-    proposedSubtreeObjId: persisted.objId,
-    proposedSubtreeWriteKeyHex: persisted.dirWriteKeyHex,
-    operations: ops.map((o) => ({
-      ...o,
-      ...(o.path ? { path: joinVaultPath(scope, o.path) } : {}),
-    })),
-  };
+    const dk = await deriveDirKeys(persisted.dirWriteKeyHex, leaseCtx.vaultId);
+    let treeHash;
+    try {
+      treeHash = await computeTreeHash(store, persisted.objId, dk.dirReadKey, { vaultId: leaseCtx.vaultId });
+    } finally {
+      dk.dirWriteKey.fill(0);
+      dk.dirReadKey.fill(0);
+      dk.dirWriteWrapKey.fill(0);
+    }
 
-  const propKey = hexToBytes(leaseCtx.proposalKey);
-  let metaObj;
-  try {
-    metaObj = await sealObject(OBJ_KIND_SNAP_META, ENC.encode(canonicalJson(propMeta)), propKey);
-    await store.putObj(metaObj.objId, metaObj.ciphertext);
-    metaObj.key32.fill(0);
-  } finally {
-    propKey.fill(0);
-  }
+    const timestamp = new Date(nowMs).toISOString();
+    const propMeta = {
+      v: 1,
+      vaultId: leaseCtx.vaultId,
+      timestamp,
+      authorNote: String(authorNote || `Lease proposal (${leaseCtx.leaseId.slice(0, 8)})`).slice(0, 512),
+      leaseAuth: leaseCtx.auth,
+      leaseOwnerSig: leaseCtx.ownerSig,
+      subtreePath: scope,
+      baseSnapId: leaseCtx.baseSnapId,
+      baseSubtreeObjId: leaseCtx.subtreeObjId,
+      proposedSubtreeObjId: persisted.objId,
+      proposedSubtreeWriteKeyHex: persisted.dirWriteKeyHex,
+      operations: ops.map((o) => ({
+        ...o,
+        ...(o.path ? { path: joinVaultPath(scope, o.path) } : {}),
+      })),
+    };
 
-  const unsignedSnap = {
-    v: 1,
-    format: "BNE-SNAP-1",
-    kind: "proposal",
-    vaultId: leaseCtx.vaultId,
-    seq: (leaseCtx._proposalSeq || 0) + 1,
-    parentSnapIds: [leaseCtx.lastProposalSnapId || leaseCtx.baseSnapId],
-    rootObjId: persisted.objId,
-    treeHash,
-    metaObjId: metaObj.objId,
-    sigAlg: "Ed25519",
-    signer: {
-      role: "lease",
-      edPubHex: leaseCtx.auth.delegateEdPubHex,
+    const propKey = hexToBytes(leaseCtx.proposalKey);
+    let metaObj;
+    try {
+      metaObj = await sealObject(OBJ_KIND_SNAP_META, ENC.encode(canonicalJson(propMeta)), propKey);
+      await store.putObj(metaObj.objId, metaObj.ciphertext);
+      metaObj.key32.fill(0);
+    } finally {
+      propKey.fill(0);
+    }
+
+    const unsignedSnap = {
+      v: 1,
+      format: "BNE-SNAP-1",
+      kind: "proposal",
+      vaultId: leaseCtx.vaultId,
+      seq: (leaseCtx._proposalSeq || 0) + 1,
+      parentSnapIds: [leaseCtx.lastProposalSnapId || leaseCtx.baseSnapId],
+      rootObjId: persisted.objId,
+      treeHash,
+      metaObjId: metaObj.objId,
+      sigAlg: "Ed25519",
+      signer: {
+        role: "lease",
+        edPubHex: leaseCtx.auth.delegateEdPubHex,
+        leaseId: leaseCtx.leaseId,
+      },
+    };
+
+    const transcript = concatBytes(
+      ENC.encode(`BNE-SNAP-SIG-V1\0${unsignedSnap.vaultId}\0`),
+      ENC.encode(canonicalJson(unsignedSnap))
+    );
+    const edSeed = hexToBytes(leaseCtx.delegateEdSeedHex);
+    let sigObj;
+    try {
+      sigObj = await signHybridBytes(transcript, { edSeed32: edSeed, sigMode: "ed25519" });
+    } finally {
+      edSeed.fill(0);
+    }
+
+    const fullSnap = { ...unsignedSnap, sigAlg: sigObj.sigAlg, sig: sigObj.sig };
+    const snapBytes = ENC.encode(canonicalJson(fullSnap));
+    const snapId = await contentAddressHex(snapBytes);
+    await store.putSnap(snapId, snapBytes);
+    // Register ONLY on proposals queue - NEVER touch heads/main!
+    await store.putProposal(snapId);
+
+    // Advance in-session lease working pointer so chained writes in one agent session build cleanly
+    leaseCtx.workingSubtreeObjId = persisted.objId;
+    leaseCtx.workingSubtreeWriteKey = persisted.dirWriteKeyHex;
+    leaseCtx.workingSubtreeReadKey = persisted.dirReadKeyHex;
+    leaseCtx.lastProposalSnapId = snapId;
+    leaseCtx._proposalSeq = unsignedSnap.seq;
+
+    return {
+      proposalSnapId: snapId,
       leaseId: leaseCtx.leaseId,
-    },
-  };
-
-  const transcript = concatBytes(
-    ENC.encode(`BNE-SNAP-SIG-V1\0${unsignedSnap.vaultId}\0`),
-    ENC.encode(canonicalJson(unsignedSnap))
-  );
-  const edSeed = hexToBytes(leaseCtx.delegateEdSeedHex);
-  let sigObj;
-  try {
-    sigObj = await signHybridBytes(transcript, { edSeed32: edSeed, sigMode: "ed25519" });
-  } finally {
-    edSeed.fill(0);
-  }
-
-  const fullSnap = { ...unsignedSnap, sigAlg: sigObj.sigAlg, sig: sigObj.sig };
-  const snapBytes = ENC.encode(canonicalJson(fullSnap));
-  const snapId = await contentAddressHex(snapBytes);
-  await store.putSnap(snapId, snapBytes);
-  // Register ONLY on proposals queue - NEVER touch heads/main!
-  await store.putProposal(snapId);
-
-  // Advance in-session lease working pointer so chained writes in one agent session build cleanly
-  leaseCtx.workingSubtreeObjId = persisted.objId;
-  leaseCtx.workingSubtreeWriteKey = persisted.dirWriteKeyHex;
-  leaseCtx.workingSubtreeReadKey = persisted.dirReadKeyHex;
-  leaseCtx.lastProposalSnapId = snapId;
-  leaseCtx._proposalSeq = unsignedSnap.seq;
-
-  return {
-    proposalSnapId: snapId,
-    leaseId: leaseCtx.leaseId,
-    subtreePath: scope,
-    proposedSubtreeObjId: persisted.objId,
-    treeHash,
-    timestamp,
-    operations: propMeta.operations,
-  };
+      subtreePath: scope,
+      proposedSubtreeObjId: persisted.objId,
+      treeHash,
+      timestamp,
+      operations: propMeta.operations,
+    };
+  });
 }
 
 export async function flattenReadableTree(store, objId, dirReadKeyHex, prefix = "/", { expectedVaultId = null } = {}) {
@@ -2684,6 +2976,10 @@ async function verifyProposalParentChain(store, vaultKey, propRec) {
   }
 }
 
+export async function discardProposal(store, proposalSnapId) {
+  await store.deleteProposal(proposalSnapId);
+}
+
 export async function listProposals(store, vaultKey, { nowMs = Date.now() } = {}) {
   const ids = await store.listProposals();
   const head = await store.getHead("main");
@@ -2694,7 +2990,7 @@ export async function listProposals(store, vaultKey, { nowMs = Date.now() } = {}
     try {
       const rec = await verifyAndReadSnapshot(store, snapId, { vaultKey, verifyTree: true, allowProposal: true });
       if (rec.snap.kind !== "proposal") continue;
-      await verifyProposalParentChain(store, vaultKey, rec);
+      const { baseSub } = await verifyProposalParentChain(store, vaultKey, rec);
       const scope = normalizeVaultPath(rec.meta.leaseAuth.subtreePath);
       const dkProp = await deriveDirKeys(rec.meta.proposedSubtreeWriteKeyHex, vaultKey.vaultId);
       let propFlat;
@@ -2708,16 +3004,23 @@ export async function listProposals(store, vaultKey, { nowMs = Date.now() } = {}
         dkProp.dirWriteWrapKey.fill(0);
       }
 
-      let curFlat = { files: new Map(), dirs: new Set() };
+      const baseFlat = await flattenReadableTree(store, baseSub.objId, baseSub.dirReadKeyHex, scope, {
+        expectedVaultId: vaultKey.vaultId,
+      });
+      const fileDiff = diffFileMaps(baseFlat.files, propFlat.files);
+      const addedDirs = [...propFlat.dirs].filter((d) => d !== scope && !baseFlat.dirs.has(d)).sort();
+      const deletedDirs = [...baseFlat.dirs].filter((d) => d !== scope && !propFlat.dirs.has(d)).sort();
+      const diff = { ...fileDiff, addedDirs, deletedDirs };
+
+      let targetDeletedOnMain = false;
+      let concurrentMainChange = false;
       if (headRec) {
         const curSub = await resolveDirWithWriteCap(store, headRec.snap.rootObjId, headRec.meta.rootDirWriteKeyHex, scope, vaultKey.vaultId);
-        if (curSub) {
-          curFlat = await flattenReadableTree(store, curSub.objId, curSub.dirReadKeyHex, scope, {
-            expectedVaultId: vaultKey.vaultId,
-          });
-        }
+        if (!curSub) targetDeletedOnMain = true;
+        else if (curSub.objId !== baseSub.objId) concurrentMainChange = true;
       }
-      const diff = diffFileMaps(curFlat.files, propFlat.files);
+      const leaseRevoked = isLeaseRevokedByMeta(headRec?.meta, rec.meta.leaseAuth);
+
       out.push({
         snapId,
         verified: true,
@@ -2729,6 +3032,9 @@ export async function listProposals(store, vaultKey, { nowMs = Date.now() } = {}
         authorNote: rec.meta.authorNote,
         leaseExpiresAt: rec.meta.leaseAuth.expiresAt,
         leaseExpired: nowMs >= rec.meta.leaseAuth.expiresAtMs,
+        leaseRevoked,
+        concurrentMainChange,
+        targetDeletedOnMain,
         diff,
       });
     } catch (err) {
@@ -2748,173 +3054,236 @@ export async function acceptProposal(
   proposalSnapId,
   { deviceId = "local", authorNote = "", sigMode = null, nowMs = Date.now(), allowExpired = false } = {}
 ) {
-  // 1. Full cryptographic verification of proposal signature, embedded owner-signed lease,
-  //    subtreePath binding, parent chain, TTL, and every proposed object!
-  const propRec = await verifyAndReadSnapshot(store, proposalSnapId, {
-    vaultKey,
-    verifyTree: true,
-    allowProposal: true,
-  });
-  if (propRec.snap.kind !== "proposal") throw new Error(`Snapshot ${proposalSnapId} is not a proposal`);
-  if (!allowExpired && (!Number.isFinite(nowMs) || nowMs >= propRec.meta.leaseAuth.expiresAtMs)) {
-    throw new Error(`Proposal ${proposalSnapId} lease expired at ${propRec.meta.leaseAuth.expiresAt}`);
-  }
-  const { baseSub } = await verifyProposalParentChain(store, vaultKey, propRec);
-
-  const head = await store.getHead("main");
-  if (!head) throw new Error("Vault has no main head snapshot");
-  const headRec = await verifyAndReadSnapshot(store, head, { vaultKey, allowProposal: false });
-
-  // Authoritative scope comes strictly from owner-signed leaseAuth (already verified equal to meta.subtreePath)
-  const scope = normalizeVaultPath(propRec.meta.leaseAuth.subtreePath);
-  const rootTree = await loadWritableTree(store, headRec.snap.rootObjId, headRec.meta.rootDirWriteKeyHex, vaultKey.vaultId);
-  const proposedTree = await loadWritableTree(store, propRec.meta.proposedSubtreeObjId, propRec.meta.proposedSubtreeWriteKeyHex, vaultKey.vaultId);
-
-  // Recompute diff independently from verified decrypted trees (never trusting meta.operations)
-  const curSub = await resolveDirWithWriteCap(store, headRec.snap.rootObjId, headRec.meta.rootDirWriteKeyHex, scope, vaultKey.vaultId);
-  const curFlat = curSub
-    ? await flattenReadableTree(store, curSub.objId, curSub.dirReadKeyHex, scope, { expectedVaultId: vaultKey.vaultId })
-    : { files: new Map(), dirs: new Set() };
-  const dkProp = await deriveDirKeys(propRec.meta.proposedSubtreeWriteKeyHex, vaultKey.vaultId);
-  let propFlat;
-  let propRelFlat;
-  try {
-    propFlat = await flattenReadableTree(store, propRec.meta.proposedSubtreeObjId, dkProp.dirReadKeyHex, scope, {
-      expectedVaultId: vaultKey.vaultId,
+  return withStoreWriteLock(store, async () => {
+    // 1. Full cryptographic verification of proposal signature, embedded owner-signed lease,
+    //    subtreePath binding, parent chain, TTL, revocation status, and every proposed object!
+    const propRec = await verifyAndReadSnapshot(store, proposalSnapId, {
+      vaultKey,
+      verifyTree: true,
+      allowProposal: true,
     });
-    propRelFlat = await flattenReadableTree(store, propRec.meta.proposedSubtreeObjId, dkProp.dirReadKeyHex, "/", {
-      expectedVaultId: vaultKey.vaultId,
-    });
-  } finally {
-    dkProp.dirWriteKey.fill(0);
-    dkProp.dirReadKey.fill(0);
-    dkProp.dirWriteWrapKey.fill(0);
-  }
-  const diff = diffFileMaps(curFlat.files, propFlat.files);
-
-  // If main moved concurrently inside scope since baseSnapId, perform non-destructive 3-way merge
-  // (human edits are NEVER silently overwritten!)
-  let finalRoot;
-  if (curSub && head !== propRec.meta.leaseAuth.baseSnapId && curSub.objId !== propRec.meta.leaseAuth.subtreeObjId) {
-    const baseFlat = await flattenReadableTree(store, baseSub.objId, baseSub.dirReadKeyHex, "/", {
-      expectedVaultId: vaultKey.vaultId,
-    });
-    const curRelFlat = await flattenReadableTree(store, curSub.objId, curSub.dirReadKeyHex, "/", {
-      expectedVaultId: vaultKey.vaultId,
-    });
-    const mergedTree = createEmptyDirNode();
-    const ensureSubDir = (dirP) => {
-      const s = splitVaultPath(dirP);
-      let c = mergedTree;
-      c.dirty = true;
-      for (const seg of s) {
-        let nxt = c.children.get(seg);
-        if (!nxt) { nxt = createEmptyDirNode(); c.children.set(seg, nxt); }
-        nxt.dirty = true;
-        c = nxt;
-      }
-      return c;
-    };
-    const allP = new Set([...baseFlat.files.keys(), ...curRelFlat.files.keys(), ...propRelFlat.files.keys()]);
-    for (const p of [...allP].sort()) {
-      const b = baseFlat.files.get(p) || null;
-      const c = curRelFlat.files.get(p) || null;
-      const pr = propRelFlat.files.get(p) || null;
-      const sameEntry = (x, y) => (!x && !y) || (Boolean(x && y) && x.contentHash === y.contentHash && x.size === y.size);
-
-      if (sameEntry(b, pr)) {
-        // Proposal did not touch path: keep current human state
-        if (c) {
-          const s = splitVaultPath(p);
-          const par = ensureSubDir(s.length > 1 ? "/" + s.slice(0, -1).join("/") : "/");
-          par.children.set(s[s.length - 1], { ...c, name: s[s.length - 1] });
-          par.dirty = true;
-        }
-      } else if (sameEntry(b, c)) {
-        // Human did not touch path: apply proposal add/edit/delete
-        if (pr) {
-          const s = splitVaultPath(p);
-          const par = ensureSubDir(s.length > 1 ? "/" + s.slice(0, -1).join("/") : "/");
-          par.children.set(s[s.length - 1], { ...pr, name: s[s.length - 1] });
-          par.dirty = true;
-        }
-      } else if (sameEntry(c, pr)) {
-        if (c) {
-          const s = splitVaultPath(p);
-          const par = ensureSubDir(s.length > 1 ? "/" + s.slice(0, -1).join("/") : "/");
-          par.children.set(s[s.length - 1], { ...c, name: s[s.length - 1] });
-          par.dirty = true;
-        }
-      } else {
-        // Divergent human vs proposal edit: preserve human at original path, preserve proposal alongside if present
-        if (c) {
-          const s = splitVaultPath(p);
-          const par = ensureSubDir(s.length > 1 ? "/" + s.slice(0, -1).join("/") : "/");
-          par.children.set(s[s.length - 1], { ...c, name: s[s.length - 1] });
-          par.dirty = true;
-        }
-        if (pr) {
-          const dir = path.posix.dirname(p);
-          const base = path.posix.basename(p);
-          const dot = base.lastIndexOf(".");
-          const stem = dot > 0 ? base.slice(0, dot) : base;
-          const ext = dot > 0 ? base.slice(dot) : "";
-          const propName = `${stem}.proposal-${proposalSnapId.slice(0, 8)}${ext}`;
-          const targetP = c ? (dir === "/" ? `/${propName}` : `${dir}/${propName}`) : p;
-          const s = splitVaultPath(targetP);
-          const par = ensureSubDir(s.length > 1 ? "/" + s.slice(0, -1).join("/") : "/");
-          par.children.set(s[s.length - 1], { ...pr, name: s[s.length - 1] });
-          par.dirty = true;
-        }
-      }
+    if (propRec.snap.kind !== "proposal") throw new Error(`Snapshot ${proposalSnapId} is not a proposal`);
+    if (!allowExpired && (!Number.isFinite(nowMs) || nowMs >= propRec.meta.leaseAuth.expiresAtMs)) {
+      throw new Error(`Proposal ${proposalSnapId} lease expired at ${propRec.meta.leaseAuth.expiresAt}`);
     }
-    // Splice merged subtree with fresh rotated keys
-    if (scope === "/") {
-      finalRoot = mergedTree;
+    const { baseSub } = await verifyProposalParentChain(store, vaultKey, propRec);
+
+    const head = await store.getHead("main");
+    if (!head) throw new Error("Vault has no main head snapshot");
+    const headRec = await verifyAndReadSnapshot(store, head, { vaultKey, allowProposal: false });
+    if (isLeaseRevokedByMeta(headRec.meta, propRec.meta.leaseAuth)) {
+      throw new Error(`Lease ${propRec.meta.leaseAuth.leaseId} has been revoked by owner`);
+    }
+    const rev = extractRevocationState(headRec.meta);
+
+    // Authoritative scope comes strictly from owner-signed leaseAuth (already verified equal to meta.subtreePath)
+    const scope = normalizeVaultPath(propRec.meta.leaseAuth.subtreePath);
+    const rootTree = await loadWritableTree(store, headRec.snap.rootObjId, headRec.meta.rootDirWriteKeyHex, vaultKey.vaultId);
+    const proposedTree = await loadWritableTree(store, propRec.meta.proposedSubtreeObjId, propRec.meta.proposedSubtreeWriteKeyHex, vaultKey.vaultId);
+
+    const curSub = await resolveDirWithWriteCap(store, headRec.snap.rootObjId, headRec.meta.rootDirWriteKeyHex, scope, vaultKey.vaultId);
+    if (!curSub && scope !== "/") {
+      throw new Error(`Leased folder ${scope} was deleted on main; discard proposal or recreate folder first`);
+    }
+
+    const baseFlatScoped = await flattenReadableTree(store, baseSub.objId, baseSub.dirReadKeyHex, scope, {
+      expectedVaultId: vaultKey.vaultId,
+    });
+    const dkProp = await deriveDirKeys(propRec.meta.proposedSubtreeWriteKeyHex, vaultKey.vaultId);
+    let propFlat;
+    let propRelFlat;
+    try {
+      propFlat = await flattenReadableTree(store, propRec.meta.proposedSubtreeObjId, dkProp.dirReadKeyHex, scope, {
+        expectedVaultId: vaultKey.vaultId,
+      });
+      propRelFlat = await flattenReadableTree(store, propRec.meta.proposedSubtreeObjId, dkProp.dirReadKeyHex, "/", {
+        expectedVaultId: vaultKey.vaultId,
+      });
+    } finally {
+      dkProp.dirWriteKey.fill(0);
+      dkProp.dirReadKey.fill(0);
+      dkProp.dirWriteWrapKey.fill(0);
+    }
+    const fileDiff = diffFileMaps(baseFlatScoped.files, propFlat.files);
+    const diff = {
+      ...fileDiff,
+      addedDirs: [...propFlat.dirs].filter((d) => d !== scope && !baseFlatScoped.dirs.has(d)).sort(),
+      deletedDirs: [...baseFlatScoped.dirs].filter((d) => d !== scope && !propFlat.dirs.has(d)).sort(),
+    };
+
+    // If main moved concurrently inside scope since baseSnapId, perform non-destructive 3-way merge
+    // (preserving human edits, empty directories, and resolving file-vs-dir collisions cleanly!)
+    let finalRoot;
+    if (curSub && head !== propRec.meta.leaseAuth.baseSnapId && curSub.objId !== propRec.meta.leaseAuth.subtreeObjId) {
+      const baseFlat = await flattenReadableTree(store, baseSub.objId, baseSub.dirReadKeyHex, "/", {
+        expectedVaultId: vaultKey.vaultId,
+      });
+      const curRelFlat = await flattenReadableTree(store, curSub.objId, curSub.dirReadKeyHex, "/", {
+        expectedVaultId: vaultKey.vaultId,
+      });
+      const mergedFiles = new Map();
+      const mergedDirs = new Set();
+      const allP = new Set([...baseFlat.files.keys(), ...curRelFlat.files.keys(), ...propRelFlat.files.keys()]);
+      const sameEntry = (x, y) => (!x && !y) || (Boolean(x && y) && x.contentHash === y.contentHash && x.size === y.size);
+      const shortId = proposalSnapId.slice(0, 8);
+
+      for (const p of [...allP].sort()) {
+        const b = baseFlat.files.get(p) || null;
+        const c = curRelFlat.files.get(p) || null;
+        const pr = propRelFlat.files.get(p) || null;
+
+        if (sameEntry(b, pr)) {
+          if (c) mergedFiles.set(p, c);
+        } else if (sameEntry(b, c)) {
+          if (pr) mergedFiles.set(p, pr);
+        } else if (sameEntry(c, pr)) {
+          if (c) mergedFiles.set(p, c);
+        } else {
+          if (c) mergedFiles.set(p, c);
+          if (pr) {
+            if (c) {
+              const targetP = allocateProposalConflictPath(p, shortId, mergedFiles, allP, mergedDirs);
+              mergedFiles.set(targetP, { ...pr, name: path.posix.basename(targetP) });
+            } else {
+              mergedFiles.set(p, pr);
+            }
+          }
+        }
+      }
+
+      // 3-way directory merge preserving empty directories while respecting owner deletions
+      const allDirs = new Set([...baseFlat.dirs, ...curRelFlat.dirs, ...propRelFlat.dirs]);
+      allDirs.delete("/");
+      for (const d of [...allDirs].sort()) {
+        const inB = baseFlat.dirs.has(d);
+        const inC = curRelFlat.dirs.has(d);
+        const inPr = propRelFlat.dirs.has(d);
+        if (inC && inPr) mergedDirs.add(d);
+        else if (!inB && (inC || inPr)) mergedDirs.add(d);
+      }
+      let dirChanged = true;
+      while (dirChanged) {
+        dirChanged = false;
+        for (const d of allDirs) {
+          if (mergedDirs.has(d)) continue;
+          const inB = baseFlat.dirs.has(d);
+          const inC = curRelFlat.dirs.has(d);
+          const inPr = propRelFlat.dirs.has(d);
+          if (inB && (inC !== inPr)) {
+            const pref = d + "/";
+            let hasDesc = false;
+            for (const fp of mergedFiles.keys()) {
+              if (fp.startsWith(pref)) { hasDesc = true; break; }
+            }
+            if (!hasDesc) {
+              for (const md of mergedDirs) {
+                if (md.startsWith(pref)) { hasDesc = true; break; }
+              }
+            }
+            if (hasDesc) {
+              mergedDirs.add(d);
+              dirChanged = true;
+            }
+          }
+        }
+      }
+
+      // Resolve file-vs-directory and file-vs-empty-directory collisions deterministically
+      const requiredDirs = new Set();
+      for (const d of mergedDirs) {
+        if (d !== "/") {
+          requiredDirs.add(d);
+          collectAncestorDirs(d, requiredDirs);
+        }
+      }
+      for (const fp of mergedFiles.keys()) collectAncestorDirs(fp, requiredDirs);
+
+      for (const p of [...mergedFiles.keys()].sort()) {
+        if (!requiredDirs.has(p)) continue;
+        const ent = mergedFiles.get(p);
+        mergedFiles.delete(p);
+        const conflictP = allocateProposalConflictPath(p, shortId, mergedFiles, allP, requiredDirs);
+        mergedFiles.set(conflictP, { ...ent, name: path.posix.basename(conflictP) });
+        collectAncestorDirs(conflictP, requiredDirs);
+      }
+
+      const mergedTree = createEmptyDirNode();
+      const ensureSubDir = (dirP) => {
+        const s = splitVaultPath(dirP);
+        let c = mergedTree;
+        c.dirty = true;
+        for (const seg of s) {
+          let nxt = c.children.get(seg);
+          if (!nxt) { nxt = createEmptyDirNode(); c.children.set(seg, nxt); }
+          else if (nxt.kind !== "dir") throw new Error(`Proposal merge invariant violated at ${dirP}`);
+          nxt.dirty = true;
+          c = nxt;
+        }
+        return c;
+      };
+      for (const d of [...mergedDirs].sort()) {
+        if (d !== "/") ensureSubDir(d);
+      }
+      for (const [p, ent] of [...mergedFiles.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        const s = splitVaultPath(p);
+        const par = ensureSubDir(s.length > 1 ? "/" + s.slice(0, -1).join("/") : "/");
+        const existing = par.children.get(s[s.length - 1]);
+        if (existing && existing.kind === "dir") throw new Error(`Proposal merge invariant violated: file collides with dir ${p}`);
+        par.children.set(s[s.length - 1], { ...ent, name: s[s.length - 1] });
+        par.dirty = true;
+      }
+
+      // Splice merged subtree with fresh rotated keys
+      if (scope === "/") {
+        finalRoot = mergedTree;
+        markSubtreeDirtyRecursive(finalRoot);
+      } else {
+        const segs = splitVaultPath(scope);
+        const parent = ensureParentDirNode(rootTree, segs, true);
+        markSubtreeDirtyRecursive(mergedTree);
+        parent.children.set(segs[segs.length - 1], mergedTree);
+        parent.dirty = true;
+        finalRoot = rootTree;
+      }
+    } else if (scope === "/") {
+      finalRoot = proposedTree;
       markSubtreeDirtyRecursive(finalRoot);
     } else {
       const segs = splitVaultPath(scope);
       const parent = ensureParentDirNode(rootTree, segs, true);
-      markSubtreeDirtyRecursive(mergedTree);
-      parent.children.set(segs[segs.length - 1], mergedTree);
+      const name = segs[segs.length - 1];
+      // Rotate ALL directory keys in accepted subtree so proposing agent cannot decrypt accepted main state!
+      markSubtreeDirtyRecursive(proposedTree);
+      parent.children.set(name, proposedTree);
       parent.dirty = true;
       finalRoot = rootTree;
     }
-  } else if (scope === "/") {
-    finalRoot = proposedTree;
-    markSubtreeDirtyRecursive(finalRoot);
-  } else {
-    const segs = splitVaultPath(scope);
-    const parent = ensureParentDirNode(rootTree, segs, true);
-    const name = segs[segs.length - 1];
-    // Rotate ALL directory keys in accepted subtree so proposing agent cannot decrypt accepted main state!
-    markSubtreeDirtyRecursive(proposedTree);
-    parent.children.set(name, proposedTree);
-    parent.dirty = true;
-    finalRoot = rootTree;
-  }
 
-  const persisted = await persistWritableTree(store, finalRoot, vaultKey.vaultId);
-  const snapRes = await createCommitSnapshot(store, vaultKey, {
-    rootObjId: persisted.objId,
-    rootDirWriteKey: persisted.dirWriteKeyHex,
-    parentSnapIds: [head, proposalSnapId],
-    seq: headRec.snap.seq + 1,
-    deviceId,
-    authorNote: authorNote || `Accept proposal ${proposalSnapId.slice(0, 12)} (${scope})`,
-    sigMode,
+    const persisted = await persistWritableTree(store, finalRoot, vaultKey.vaultId);
+    const nextSeq = Math.max(headRec.snap.seq, propRec.snap.seq) + 1;
+    const snapRes = await createCommitSnapshot(store, vaultKey, {
+      rootObjId: persisted.objId,
+      rootDirWriteKey: persisted.dirWriteKeyHex,
+      parentSnapIds: [head, proposalSnapId],
+      seq: nextSeq,
+      deviceId,
+      authorNote: authorNote || `Accept proposal ${proposalSnapId.slice(0, 12)} (${scope})`,
+      sigMode,
+      revokedLeaseIds: rev.revokedLeaseIds,
+      revokedSubtrees: rev.revokedSubtrees,
+    });
+    await store.putHead("main", snapRes.snapId, { expectedPrevSnapId: head });
+    await store.deleteProposal(proposalSnapId);
+
+    return {
+      snapId: snapRes.snapId,
+      acceptedProposal: proposalSnapId,
+      subtreePath: scope,
+      seq: snapRes.snap.seq,
+      sigAlg: snapRes.snap.sigAlg,
+      diff,
+    };
   });
-  await store.putHead("main", snapRes.snapId);
-  await store.deleteProposal(proposalSnapId);
-
-  return {
-    snapId: snapRes.snapId,
-    acceptedProposal: proposalSnapId,
-    subtreePath: scope,
-    seq: snapRes.snap.seq,
-    sigAlg: snapRes.snap.sigAlg,
-    diff,
-  };
 }
 
 // ===========================================================================
@@ -2923,7 +3292,8 @@ export async function acceptProposal(
 
 const OFFLINE_MAGIC = new Uint8Array([0x42, 0x52, 0x41, 0x56, 0x45, 0x46, 0x53, 0x31]); // "BRAVEFS1"
 
-function packOfflineArchivePayload({ vaultId, headSnapId, subtreePath, exportedAt, files }) {
+function packOfflineArchivePayload({ vaultId, headSnapId, subtreePath, exportedAt, files, dirs = [] }) {
+  const cleanDirs = [...new Set((dirs || []).map((d) => normalizeVaultPath(d)).filter((d) => d !== "/"))].sort();
   const meta = {
     v: 1,
     format: "BRAVEFS-OFFLINE-1",
@@ -2931,6 +3301,7 @@ function packOfflineArchivePayload({ vaultId, headSnapId, subtreePath, exportedA
     headSnapId,
     subtreePath,
     exportedAt,
+    ...(cleanDirs.length ? { dirs: cleanDirs } : {}),
     files: files.map((f) => ({
       path: f.path,
       size: f.bytes.byteLength,
@@ -2969,6 +3340,20 @@ function unpackOfflineArchivePayload(buf) {
   if (meta.files.length > MAX_OFFLINE_ARCHIVE_FILES) {
     throw new Error("Offline archive file count exceeds safety limit");
   }
+  const dirs = [];
+  if (Array.isArray(meta.dirs)) {
+    if (meta.dirs.length > MAX_OFFLINE_ARCHIVE_FILES) {
+      throw new Error("Offline archive directory count exceeds safety limit");
+    }
+    const seenDirs = new Set();
+    for (const d of meta.dirs) {
+      const norm = normalizeVaultPath(d);
+      if (norm === "/" || seenDirs.has(norm)) continue;
+      seenDirs.add(norm);
+      dirs.push(norm);
+    }
+    dirs.sort();
+  }
   let off = 12 + metaLen;
   const files = [];
   const seenPaths = new Set();
@@ -2988,7 +3373,36 @@ function unpackOfflineArchivePayload(buf) {
     files.push({ path: norm, size: f.size, mtime: f.mtime || 0, mime: f.mime || "application/octet-stream", bytes });
   }
   if (off !== b.byteLength) throw new Error("Trailing bytes in offline archive");
-  return { meta, files };
+  return { meta, files, dirs };
+}
+
+export function inspectOfflineArchiveHeader(rawBytesOrPath) {
+  let raw;
+  if (rawBytesOrPath instanceof Uint8Array || Buffer.isBuffer(rawBytesOrPath)) {
+    raw = new Uint8Array(rawBytesOrPath);
+  } else {
+    const resolvedArch = path.resolve(String(rawBytesOrPath));
+    assertNoSymlinkPath(resolvedArch);
+    const fd = fs.openSync(resolvedArch, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    try {
+      const buf = Buffer.alloc(128);
+      const n = fs.readSync(fd, buf, 0, 128, 0);
+      raw = new Uint8Array(buf.subarray(0, n));
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  if (raw.byteLength >= 14 && DEC.decode(raw.subarray(0, 8)) === "PIVAULT2") {
+    const suiteBitmap = raw[12] | (raw[13] << 8);
+    return { kind: "pivault", needsVaultKey: true, needsPassphrase: (suiteBitmap & 0x0040) !== 0 };
+  }
+  if (raw.byteLength >= 66 && DEC.decode(raw.subarray(0, 4)) === "BNE2") {
+    const flags = raw[4];
+    const hasPass = (flags & 1) !== 0;
+    const isOffline = (flags & 2) !== 0;
+    return { kind: "bne2", needsPassphrase: hasPass, needsUnlockCode: !(isOffline && hasPass) };
+  }
+  throw new Error("Unrecognized .bravefs archive format");
 }
 
 /**
@@ -3024,6 +3438,7 @@ export async function exportSubtreeOffline(
     subtreePath: normSub,
     exportedAt: new Date().toISOString(),
     files,
+    dirs: [...flat.dirs],
   });
 
   const chosenFormat = format || (outPath && String(outPath).toLowerCase().endsWith(".pivault") ? "pivault" : "bundle");
@@ -3122,6 +3537,16 @@ export async function extractOfflineArchive(
     const baseOut = path.resolve(outDir);
     assertNoSymlinkPath(baseOut);
     fs.mkdirSync(baseOut, { recursive: true, mode: 0o700 });
+    for (const d of unpacked.dirs || []) {
+      const rel = d.replace(/^\/+/, "");
+      if (!rel) continue;
+      const destDir = path.resolve(baseOut, rel);
+      if (destDir !== baseOut && !destDir.startsWith(baseOut + path.sep)) {
+        throw new Error(`Security refusal: archive directory escaped destination (${d})`);
+      }
+      assertNoSymlinkPath(destDir);
+      fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
+    }
     for (const f of unpacked.files) {
       const rel = f.path.replace(/^\/+/, "");
       const dest = path.resolve(baseOut, rel);

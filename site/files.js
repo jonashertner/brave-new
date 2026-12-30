@@ -3,7 +3,7 @@
  *
  * Three sub-tabs matching Receive's architectural rhythm:
  *   1. Folders        (Create, Open folder/.bravefs/lease, Browse, Safe Preview, History & Verify, Export)
- *   2. Share & Agents (Scoped BNE-LEASE minter for humans, MCP & Finder + Pending Edit Proposals review)
+ *   2. Share & Agents (Scoped BNE-LEASE minter, Revocation & key rotation, Pending Edit Proposals review)
  *   3. Mount & Sync   (Native Finder/Linux WebDAV mount, multi-device S3/CAS/cloud sync & CLI quick start)
  */
 
@@ -16,6 +16,7 @@ const DEC = new TextDecoder();
 const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
 const TEXT_MIME_RE = /^(text\/|application\/(json|xml|javascript|x-sh|yaml|toml))/i;
 const TEXT_EXT_RE = /\.(txt|md|markdown|json|csv|tsv|xml|yaml|yml|toml|ini|log|js|mjs|ts|css|html|htm|py|rs|go|c|h|sh|sql|lean)$/i;
+const BIDI_RE = /[\u202a-\u202e\u2066-\u2069\u200e\u200f]/g;
 
 function el(tag, attrs = {}, ...children) {
   const n = document.createElement(tag);
@@ -43,9 +44,10 @@ function makeCopyBtn(getText, label = "Copy") {
 }
 
 function bytesToDataUri(bytes, mime) {
+  const cleanMime = String(mime || "application/octet-stream").split(";")[0].trim() || "application/octet-stream";
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return `data:${mime};base64,${btoa(bin)}`;
+  return `data:${cleanMime};base64,${btoa(bin)}`;
 }
 
 function isPdfBytes(mime, bytes) {
@@ -75,6 +77,71 @@ function shortDate(iso) {
   } catch {
     return String(iso);
   }
+}
+
+function sanitizeVaultUploadSegment(rawName, fallback = "file.bin") {
+  let seg = String(rawName || "").replace(/[\x00-\x1f\x7f/\\]+/g, "").replace(BIDI_RE, "").trim();
+  if (!seg || seg === "." || seg === "..") seg = fallback;
+  if (/^[A-Za-z]:/.test(seg)) seg = seg.replace(/^[A-Za-z]:+/, "") || fallback;
+  if (seg.length > 255) seg = seg.slice(0, 255);
+  bfs.assertVaultSegment(seg);
+  return seg;
+}
+
+function parseShamirShareTokens(rawText) {
+  const tokens = String(rawText || "")
+    .split(/[\r\n,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!tokens.length) return [];
+  const shareTokens = tokens.filter((t) => /^BNSHARE1-/i.test(t));
+  return shareTokens.length === tokens.length ? shareTokens : [];
+}
+
+function normalizeLeaseInputPath(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "/";
+  let withLead = trimmed.startsWith("/") ? trimmed : "/" + trimmed;
+  while (withLead.length > 1 && withLead.endsWith("/")) {
+    withLead = withLead.slice(0, -1);
+  }
+  return bfs.normalizeVaultPath(withLead);
+}
+
+async function readDroppedFsEntries(dt) {
+  const entries = [...(dt?.items || [])].map((x) => x.webkitGetAsEntry?.()).filter(Boolean);
+  if (!entries.length) {
+    return {
+      dirs: [],
+      files: Array.from(dt?.files || []).map((file) => ({ relPath: sanitizeVaultUploadSegment(file.name, "file.bin"), file })),
+    };
+  }
+  const dirs = [];
+  const files = [];
+  async function walk(entry, prefix) {
+    if (!entry) return;
+    if (entry.isFile) {
+      const file = await new Promise((resolve, reject) =>
+        entry.file(resolve, (err) => reject(err instanceof Error ? err : new Error(`Could not read "${entry.name || "file"}".`)))
+      );
+      const seg = sanitizeVaultUploadSegment(file?.name || entry.name, "file.bin");
+      files.push({ relPath: prefix ? `${prefix}/${seg}` : seg, file });
+    } else if (entry.isDirectory) {
+      const seg = sanitizeVaultUploadSegment(entry.name, "folder");
+      const dirRel = prefix ? `${prefix}/${seg}` : seg;
+      dirs.push(dirRel);
+      const reader = entry.createReader();
+      for (;;) {
+        const batch = await new Promise((resolve, reject) =>
+          reader.readEntries(resolve, (err) => reject(err instanceof Error ? err : new Error(`Could not read folder "${entry.name || "folder"}".`)))
+        );
+        if (!batch.length) break;
+        for (const ch of batch) await walk(ch, dirRel);
+      }
+    }
+  }
+  for (const ent of entries) await walk(ent, "");
+  return { dirs, files };
 }
 
 function simpleLineDiff(beforeText, afterText) {
@@ -134,10 +201,9 @@ export async function mountFilesRoom(mount) {
   const state = {
     sub: "folders",
     store: null,
-    auth: null,          // vaultKey | leaseCtx | { kind: "archive", files: Map }
+    auth: null, // vaultKey | leaseCtx | { kind: "archive", files: Map, dirs: Set }
     vaultName: "",
     keyFileText: "",
-    keyPassphrase: "",
     currentPath: "/",
     filter: "",
     showBackup: false,
@@ -145,33 +211,56 @@ export async function mountFilesRoom(mount) {
     historyData: null,
     verifyResult: null,
     lastExport: null,
+    memoryDirty: false,
+    confirmLock: false,
     leaseFolder: "/",
     leaseMode: "ro",
     leaseTtl: 86400,
     leaseLabel: "",
     lastLease: null,
+    sessionLeases: [],
+    revokeInput: "",
     proposals: null,
     pendingOpenStore: null,
     pendingOpenLabel: "",
+    pendingKeyFileText: "",
+    pendingKeyFileName: "",
+    pendingCredText: "",
+    pendingClassicalMode: false,
     pendingArchiveBytes: null,
     pendingArchiveName: "",
     pendingArchiveInfo: null,
+    pendingArchKeyFileText: "",
+    pendingArchKeyFileName: "",
     busy: false,
     statusMsg: "",
     errorMsg: "",
-    activeUrls: new Set(),
+    previewUrls: new Set(),
+    tabUrls: new Set(),
   };
 
+  let explorerGen = 0;
+  let listGen = 0;
+  let shareGen = 0;
   let previewDlg = null;
-  function revokeAllUrls() {
-    for (const u of state.activeUrls) {
+
+  function revokePreviewUrls() {
+    for (const u of state.previewUrls) {
       try { URL.revokeObjectURL(u); } catch {}
     }
-    state.activeUrls.clear();
+    state.previewUrls.clear();
+  }
+
+  function revokeAllUrls() {
+    revokePreviewUrls();
+    for (const u of state.tabUrls) {
+      try { URL.revokeObjectURL(u); } catch {}
+    }
+    state.tabUrls.clear();
   }
 
   function closePreview() {
-    revokeAllUrls();
+    revokePreviewUrls();
     if (previewDlg?.open) {
       try { previewDlg.close(); } catch {}
     }
@@ -179,14 +268,51 @@ export async function mountFilesRoom(mount) {
     previewDlg = null;
   }
 
+  function isOwner() { return state.auth?.kind === "vault-owner"; }
+  function isProposeLease() { return state.auth?.kind === "lease" && state.auth.mode === "propose-rw"; }
+  function isReadOnlyLease() { return state.auth?.kind === "lease" && state.auth.mode === "ro"; }
+  function isArchiveMode() { return state.auth?.kind === "archive"; }
+  function isMemoryVault() { return isOwner() && state.store?.kind === "memory"; }
+  function canWrite() { return (isOwner() || isProposeLease()) && !state.store?.readOnly; }
+
+  function onBeforeUnload(e) {
+    if (isMemoryVault() && state.memoryDirty) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("beforeunload", onBeforeUnload);
+  }
+
+  function clearPendingOpen() {
+    state.pendingOpenStore = null;
+    state.pendingOpenLabel = "";
+    state.pendingKeyFileText = "";
+    state.pendingKeyFileName = "";
+    state.pendingCredText = "";
+    state.pendingClassicalMode = false;
+  }
+
+  function clearPendingArchive() {
+    state.pendingArchiveBytes = null;
+    state.pendingArchiveName = "";
+    state.pendingArchiveInfo = null;
+    state.pendingArchKeyFileText = "";
+    state.pendingArchKeyFileName = "";
+  }
+
   function resetSession() {
+    explorerGen++;
+    listGen++;
+    shareGen++;
     closePreview();
+    revokeAllUrls();
     try { state.auth?.wipe?.(); } catch {}
     state.store = null;
     state.auth = null;
     state.vaultName = "";
     state.keyFileText = "";
-    state.keyPassphrase = "";
     state.currentPath = "/";
     state.filter = "";
     state.showBackup = false;
@@ -194,20 +320,57 @@ export async function mountFilesRoom(mount) {
     state.historyData = null;
     state.verifyResult = null;
     state.lastExport = null;
+    state.memoryDirty = false;
+    state.confirmLock = false;
+    state.leaseFolder = "/";
     state.lastLease = null;
+    state.sessionLeases = [];
+    state.revokeInput = "";
     state.proposals = null;
-    state.pendingOpenStore = null;
-    state.pendingOpenLabel = "";
-    state.pendingArchiveBytes = null;
-    state.pendingArchiveName = "";
-    state.pendingArchiveInfo = null;
+    clearPendingOpen();
+    clearPendingArchive();
     state.statusMsg = "";
     state.errorMsg = "";
+  }
+
+  function markMutated() {
+    state.historyData = null;
+    state.verifyResult = null;
+    state.proposals = null;
+    state.confirmLock = false;
+    if (isMemoryVault()) state.memoryDirty = true;
   }
 
   const paneFolders = el("div", { class: "sub-panel" });
   const paneShare = el("div", { class: "sub-panel", hidden: true });
   const paneMount = el("div", { class: "sub-panel", hidden: true });
+
+  // Prevent browser file-navigation across the ENTIRE Folders panel (including drop bar, header, padding)
+  paneFolders.addEventListener("dragover", (e) => {
+    if (e.dataTransfer?.types?.includes("Files")) {
+      e.preventDefault();
+      if (canWrite()) paneFolders.querySelector(".fs-list-host")?.classList.add("is-drag");
+    }
+  });
+  paneFolders.addEventListener("dragleave", (e) => {
+    if (!paneFolders.contains(e.relatedTarget)) {
+      paneFolders.querySelector(".fs-list-host")?.classList.remove("is-drag");
+    }
+  });
+  paneFolders.addEventListener("drop", async (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    paneFolders.querySelector(".fs-list-host")?.classList.remove("is-drag");
+    if (!state.auth) {
+      const f = e.dataTransfer?.files?.[0];
+      if (f && /\.(bravefs|pivault|bne2)$/i.test(f.name || "")) {
+        await loadArchiveFileObject(f);
+      }
+      return;
+    }
+    if (!canWrite() || state.busy) return;
+    await addDroppedDataTransfer(e.dataTransfer);
+  });
 
   const tabs = [
     ["folders", "Folders", paneFolders],
@@ -223,9 +386,14 @@ export async function mountFilesRoom(mount) {
       tabBtns[k].classList.toggle("is-on", k === id);
       tabBtns[k].setAttribute("aria-selected", String(k === id));
     }
-    if (id === "share") renderShare();
-    else if (id === "mount") renderMount();
-    else renderFolders();
+    if (id === "share") {
+      state.proposals = null;
+      renderShare();
+    } else if (id === "mount") {
+      renderMount();
+    } else {
+      renderFolders();
+    }
   }
 
   const tabBar = el(
@@ -254,7 +422,8 @@ export async function mountFilesRoom(mount) {
       body.append(el("img", { class: "preview-img fs-preview-img", src: bytesToDataUri(bytes, mime), alt: safeName }));
     } else if (isPdfBytes(mime, bytes)) {
       const objUrl = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
-      state.activeUrls.add(objUrl);
+      // Keep PDF tab blob URL alive until session reset so closing the modal does not break the opened tab
+      state.tabUrls.add(objUrl);
       body.append(
         el("p", { class: "body-muted", text: `PDF document (${formatBytes(bytes.byteLength)}). Open in a new tab or download safely.` }),
         el("div", { class: "row" },
@@ -292,20 +461,25 @@ export async function mountFilesRoom(mount) {
       body
     );
     previewDlg.addEventListener("click", (e) => { if (e.target === previewDlg) closePreview(); });
-    previewDlg.addEventListener("close", () => { revokeAllUrls(); previewDlg?.remove(); previewDlg = null; });
+    previewDlg.addEventListener("close", () => { revokePreviewUrls(); previewDlg?.remove(); previewDlg = null; });
     document.body.append(previewDlg);
     previewDlg.showModal();
   }
 
-  function isOwner() { return state.auth?.kind === "vault-owner"; }
-  function isProposeLease() { return state.auth?.kind === "lease" && state.auth.mode === "propose-rw"; }
-  function isReadOnlyLease() { return state.auth?.kind === "lease" && state.auth.mode === "ro"; }
-  function isArchiveMode() { return state.auth?.kind === "archive"; }
-  function canWrite() { return (isOwner() || isProposeLease()) && !state.store?.readOnly; }
+  async function commitOrProposeMutations(mutations, ownerNote, leaseNote, summaryLabel) {
+    if (isOwner()) {
+      const res = await bfs.commitVaultMutations(state.store, state.auth, mutations, { authorNote: ownerNote });
+      markMutated();
+      state.statusMsg = `${summaryLabel} (snapshot #${res.seq}).`;
+    } else if (isProposeLease()) {
+      const res = await bfs.proposeWriteWithLease(state.store, state.auth, mutations, { authorNote: leaseNote });
+      state.statusMsg = `Staged edit proposal ${res.proposalSnapId.slice(0, 10)} for owner review.`;
+    }
+  }
 
   async function addFilesToCurrentDir(fileList) {
     const arr = Array.from(fileList || []);
-    if (!arr.length || !canWrite()) return;
+    if (!arr.length || !canWrite() || state.busy) return;
     state.busy = true;
     state.errorMsg = "";
     state.statusMsg = `Encrypting ${arr.length} file${arr.length > 1 ? "s" : ""}...`;
@@ -313,23 +487,17 @@ export async function mountFilesRoom(mount) {
     try {
       const mutations = [];
       for (const f of arr) {
-        const safe = sanitizeFilename(f.name || "file.bin", "file.bin");
-        const targetPath = bfs.joinVaultPath(state.currentPath, safe);
+        const seg = sanitizeVaultUploadSegment(f.name || "file.bin", "file.bin");
+        const targetPath = bfs.joinVaultPath(state.currentPath, seg);
         const bytes = new Uint8Array(await f.arrayBuffer());
-        mutations.push({ op: "put", path: targetPath, bytes, mime: f.type || bfs.guessMime(safe), mtime: f.lastModified || Date.now() });
+        mutations.push({ op: "put", path: targetPath, bytes, mime: f.type || bfs.guessMime(seg), mtime: f.lastModified || Date.now() });
       }
-      if (isOwner()) {
-        const res = await bfs.commitVaultMutations(state.store, state.auth, mutations, {
-          authorNote: `Add ${arr.length} file${arr.length > 1 ? "s" : ""}`,
-        });
-        state.historyData = null;
-        state.statusMsg = `Encrypted and signed ${arr.length} file${arr.length > 1 ? "s" : ""} (snapshot #${res.seq}).`;
-      } else if (isProposeLease()) {
-        const res = await bfs.proposeWriteWithLease(state.store, state.auth, mutations, {
-          authorNote: `Propose ${arr.length} file${arr.length > 1 ? "s" : ""}`,
-        });
-        state.statusMsg = `Staged edit proposal ${res.proposalSnapId.slice(0, 10)} for owner review.`;
-      }
+      await commitOrProposeMutations(
+        mutations,
+        `Add ${arr.length} file${arr.length > 1 ? "s" : ""}`,
+        `Propose ${arr.length} file${arr.length > 1 ? "s" : ""}`,
+        `Encrypted and signed ${arr.length} file${arr.length > 1 ? "s" : ""}`
+      );
     } catch (e) {
       state.errorMsg = e?.message || "Could not add files.";
       state.statusMsg = "";
@@ -339,26 +507,73 @@ export async function mountFilesRoom(mount) {
     }
   }
 
-  async function createFolderInCurrentDir(nameRaw) {
-    const name = String(nameRaw || "").trim();
-    if (!name || !canWrite()) return;
+  async function addDroppedDataTransfer(dt) {
+    if (!canWrite() || state.busy) return;
     state.busy = true;
     state.errorMsg = "";
+    state.statusMsg = "Reading dropped items...";
+    renderFolders();
+    try {
+      const { dirs, files } = await readDroppedFsEntries(dt);
+      if (!dirs.length && !files.length) {
+        state.statusMsg = "";
+        return;
+      }
+      const mutations = [];
+      for (const d of dirs) {
+        mutations.push({ op: "mkdir", path: bfs.joinVaultPath(state.currentPath, d), recursive: true });
+      }
+      for (const item of files) {
+        const bytes = new Uint8Array(await item.file.arrayBuffer());
+        const targetPath = bfs.joinVaultPath(state.currentPath, item.relPath);
+        mutations.push({
+          op: "put",
+          path: targetPath,
+          bytes,
+          mime: item.file.type || bfs.guessMime(item.relPath),
+          mtime: item.file.lastModified || Date.now(),
+        });
+      }
+      const countDesc = files.length
+        ? `${files.length} file${files.length > 1 ? "s" : ""}${dirs.length ? ` and ${dirs.length} folder${dirs.length > 1 ? "s" : ""}` : ""}`
+        : `${dirs.length} folder${dirs.length > 1 ? "s" : ""}`;
+      await commitOrProposeMutations(
+        mutations,
+        `Add ${countDesc}`,
+        `Propose ${countDesc}`,
+        `Encrypted and signed ${countDesc}`
+      );
+    } catch (e) {
+      state.errorMsg = e?.message || "Could not add dropped items.";
+      state.statusMsg = "";
+    } finally {
+      state.busy = false;
+      renderFolders();
+    }
+  }
+
+  async function createFolderInCurrentDir(nameRaw) {
+    const name = String(nameRaw || "").trim();
+    if (!name || !canWrite() || state.busy) return;
+    state.busy = true;
+    state.errorMsg = "";
+    renderFolders();
     try {
       bfs.assertVaultSegment(name);
       const targetPath = bfs.joinVaultPath(state.currentPath, name);
       if (isOwner()) {
-        const res = await bfs.makeDir(state.store, state.auth, targetPath, { authorNote: `Create folder ${name}` });
-        state.historyData = null;
+        const res = await bfs.makeDir(state.store, state.auth, targetPath, { strict: true, authorNote: `Create folder ${name}` });
+        markMutated();
         state.statusMsg = `Created folder ${name} (snapshot #${res.seq}).`;
       } else if (isProposeLease()) {
-        const res = await bfs.proposeWriteWithLease(state.store, state.auth, [{ op: "mkdir", path: targetPath }], {
+        const res = await bfs.proposeWriteWithLease(state.store, state.auth, [{ op: "mkdir", path: targetPath, strict: true }], {
           authorNote: `Propose folder ${name}`,
         });
         state.statusMsg = `Staged folder proposal ${res.proposalSnapId.slice(0, 10)} for owner review.`;
       }
     } catch (e) {
       state.errorMsg = e?.message || "Could not create folder.";
+      state.statusMsg = "";
     } finally {
       state.busy = false;
       renderFolders();
@@ -367,19 +582,21 @@ export async function mountFilesRoom(mount) {
 
   async function renameEntry(entry, newNameRaw) {
     const newName = String(newNameRaw || "").trim();
-    if (!newName || newName === entry.name || !isOwner()) return;
+    if (!newName || newName === entry.name || !isOwner() || state.busy) return;
     state.busy = true;
     state.errorMsg = "";
+    renderFolders();
     try {
       bfs.assertVaultSegment(newName);
       const parentSegs = bfs.splitVaultPath(entry.path).slice(0, -1);
       const parentPath = parentSegs.length ? "/" + parentSegs.join("/") : "/";
       const dst = bfs.joinVaultPath(parentPath, newName);
       const res = await bfs.movePath(state.store, state.auth, entry.path, dst, { authorNote: `Rename ${entry.name} to ${newName}` });
-      state.historyData = null;
+      markMutated();
       state.statusMsg = `Renamed to ${newName} (snapshot #${res.seq}).`;
     } catch (e) {
       state.errorMsg = e?.message || "Could not rename item.";
+      state.statusMsg = "";
     } finally {
       state.busy = false;
       renderFolders();
@@ -387,13 +604,14 @@ export async function mountFilesRoom(mount) {
   }
 
   async function deleteEntry(entry) {
-    if (!canWrite()) return;
+    if (!canWrite() || state.busy) return;
     state.busy = true;
     state.errorMsg = "";
+    renderFolders();
     try {
       if (isOwner()) {
         const res = await bfs.removePath(state.store, state.auth, entry.path, { recursive: entry.kind === "dir", authorNote: `Delete ${entry.name}` });
-        state.historyData = null;
+        markMutated();
         state.statusMsg = `Deleted ${entry.name} (snapshot #${res.seq}).`;
       } else if (isProposeLease()) {
         const res = await bfs.proposeWriteWithLease(state.store, state.auth, [{ op: "rm", path: entry.path, recursive: entry.kind === "dir" }], {
@@ -403,8 +621,82 @@ export async function mountFilesRoom(mount) {
       }
     } catch (e) {
       state.errorMsg = e?.message || "Could not delete item.";
+      state.statusMsg = "";
     } finally {
       state.busy = false;
+      renderFolders();
+    }
+  }
+
+  async function runExportOffline() {
+    if (isArchiveMode() || state.busy) return;
+    state.busy = true;
+    state.errorMsg = "";
+    state.statusMsg = "Exporting self-contained .bravefs archive...";
+    renderFolders();
+    try {
+      const exportRoot = state.auth?.kind === "lease" ? state.auth.subtreePath : "/";
+      const exp = await bfs.exportSubtreeOffline(state.store, state.auth, { subtreePath: exportRoot, format: "bundle" });
+      const fn = `${slugName(state.vaultName, "private-files")}.bravefs`;
+      triggerDownload(exp.archiveBytes, fn, "application/octet-stream");
+      state.lastExport = { fileName: fn, unlockCode: exp.unlockCode, fileCount: exp.fileCount, bytes: exp.bytes };
+      if (isMemoryVault()) {
+        state.memoryDirty = false;
+        state.confirmLock = false;
+      }
+      state.statusMsg = `Downloaded ${fn} (${exp.fileCount} file${exp.fileCount === 1 ? "" : "s"}). Save the unlock code below separately.`;
+    } catch (e) {
+      state.errorMsg = e?.message || "Export failed.";
+      state.statusMsg = "";
+    } finally {
+      state.busy = false;
+      renderFolders();
+    }
+  }
+
+  async function runSaveToFolder() {
+    if (!isMemoryVault() || state.busy || typeof window?.showDirectoryPicker !== "function") return;
+    state.busy = true;
+    state.errorMsg = "";
+    renderFolders();
+    try {
+      const handle = await window.showDirectoryPicker({ mode: "readwrite" });
+      const diskStore = new bfs.DirectoryHandleStore(handle, { readOnly: false });
+      const existingHead = await diskStore.getHead("main");
+      if (existingHead) {
+        throw new Error(`Folder "${handle.name}" already contains a private file system. Choose an empty folder.`);
+      }
+      await state.store.copyToStore(diskStore, { overwrite: false });
+      state.store = diskStore;
+      state.memoryDirty = false;
+      state.confirmLock = false;
+      state.statusMsg = `Saved encrypted store to folder "${handle.name}". Edits now write directly to disk.`;
+    } catch (e) {
+      if (e?.name !== "AbortError") {
+        state.errorMsg = e?.message || "Could not link folder.";
+      }
+    } finally {
+      state.busy = false;
+      renderFolders();
+    }
+  }
+
+  async function loadArchiveFileObject(f) {
+    if (!f) return;
+    state.errorMsg = "";
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      const info = bfs.inspectOfflineArchiveHeader(bytes);
+      if (state.auth) resetSession();
+      clearPendingOpen();
+      state.pendingArchiveBytes = bytes;
+      state.pendingArchiveName = f.name || "archive.bravefs";
+      state.pendingArchiveInfo = info;
+      state.pendingArchKeyFileText = "";
+      state.pendingArchKeyFileName = "";
+      setSub("folders");
+    } catch (e) {
+      state.errorMsg = e?.message || "Could not recognize archive file.";
       renderFolders();
     }
   }
@@ -412,13 +704,27 @@ export async function mountFilesRoom(mount) {
   async function openArchiveInMemory(unpacked, nameLabel) {
     const filesMap = new Map();
     for (const f of unpacked.files) filesMap.set(f.path, f);
+    const dirsSet = new Set(unpacked.dirs || []);
+    for (const f of unpacked.files) {
+      const segs = bfs.splitVaultPath(f.path);
+      for (let i = 1; i < segs.length; i++) dirsSet.add("/" + segs.slice(0, i).join("/"));
+    }
     state.store = null;
-    state.auth = { kind: "archive", meta: unpacked.meta, files: filesMap, wipe() { for (const f of filesMap.values()) f.bytes.fill(0); filesMap.clear(); } };
+    state.auth = {
+      kind: "archive",
+      meta: unpacked.meta,
+      files: filesMap,
+      dirs: dirsSet,
+      wipe() {
+        for (const f of filesMap.values()) f.bytes.fill(0);
+        filesMap.clear();
+        dirsSet.clear();
+      },
+    };
     state.vaultName = nameLabel || "Offline archive";
     state.currentPath = "/";
     state.filter = "";
-    state.pendingArchiveBytes = null;
-    state.pendingArchiveInfo = null;
+    clearPendingArchive();
     state.statusMsg = `Opened ${unpacked.files.length} file${unpacked.files.length === 1 ? "" : "s"} from offline archive (read-only).`;
     state.errorMsg = "";
     renderFolders();
@@ -429,6 +735,12 @@ export async function mountFilesRoom(mount) {
     const prefix = norm === "/" ? "/" : norm + "/";
     const dirs = new Set();
     const files = [];
+    for (const d of state.auth.dirs || []) {
+      if (!d.startsWith(prefix)) continue;
+      const rest = d.slice(prefix.length);
+      const slash = rest.indexOf("/");
+      dirs.add(slash >= 0 ? rest.slice(0, slash) : rest);
+    }
     for (const f of state.auth.files.values()) {
       if (!f.path.startsWith(prefix)) continue;
       const rest = f.path.slice(prefix.length);
@@ -444,11 +756,58 @@ export async function mountFilesRoom(mount) {
     return [...dirRows, ...files];
   }
 
+  function searchArchive(dirPath, query) {
+    const norm = bfs.normalizeVaultPath(dirPath);
+    const prefix = norm === "/" ? "/" : norm + "/";
+    const qLower = query.toLowerCase();
+    const matches = [];
+    for (const d of [...(state.auth.dirs || [])].sort()) {
+      if (!d.startsWith(prefix)) continue;
+      const name = bfs.splitVaultPath(d).slice(-1)[0] || d;
+      if (name.toLowerCase().includes(qLower) || d.toLowerCase().includes(qLower)) {
+        matches.push({ name, path: d, kind: "dir", size: 0, mtime: 0 });
+      }
+    }
+    for (const f of state.auth.files.values()) {
+      if (!f.path.startsWith(prefix)) continue;
+      const name = bfs.splitVaultPath(f.path).slice(-1)[0] || f.path;
+      if (name.toLowerCase().includes(qLower) || f.path.toLowerCase().includes(qLower)) {
+        matches.push({ name, path: f.path, kind: "file", size: f.size, mtime: f.mtime, mime: f.mime, bytes: f.bytes });
+      }
+    }
+    return matches;
+  }
+
+  async function clampCurrentPathToExisting() {
+    if (!state.store || !state.auth) {
+      state.currentPath = "/";
+      return;
+    }
+    const minScope = state.auth.kind === "lease" ? state.auth.subtreePath : "/";
+    let p = state.currentPath || minScope;
+    while (p && p !== minScope) {
+      try {
+        await bfs.listPath(state.store, state.auth, p);
+        state.currentPath = p;
+        return;
+      } catch {
+        const segs = bfs.splitVaultPath(p);
+        p = segs.length > 1 ? "/" + segs.slice(0, -1).join("/") : "/";
+        if (minScope !== "/" && !p.startsWith(minScope)) {
+          p = minScope;
+          break;
+        }
+      }
+    }
+    state.currentPath = minScope;
+  }
+
   // =========================================================================
   // Sub-tab 1: Folders (Start Screen + Live File Explorer)
   // =========================================================================
 
   function renderStartScreen() {
+    explorerGen++;
     paneFolders.textContent = "";
 
     const nameIn = el("input", {
@@ -484,9 +843,12 @@ export async function mountFilesRoom(mount) {
       class: "btn-primary",
       text: "Create private file system",
       onclick: async () => {
+        if (state.busy) return;
+        state.busy = true;
         createBtn.disabled = true;
         createBtn.textContent = "Generating quantum-safe keys...";
         state.errorMsg = "";
+        let vk = null;
         try {
           let targetStore = new bfs.MemoryStore();
           let storeLabel = nameIn.value.trim() || "Private files";
@@ -496,26 +858,31 @@ export async function mountFilesRoom(mount) {
             storeLabel = nameIn.value.trim() || handle.name || "Private files";
           }
           const pass = passIn.value;
-          const { vaultKey, keyFileText } = await bfs.generateVaultKey({
+          const gen = await bfs.generateVaultKey({
             label: storeLabel,
             passphrase: pass,
             sigMode: "hybrid",
           });
-          await bfs.initVault(targetStore, vaultKey, { deviceId: "browser", authorNote: "Initialize private file system" });
+          vk = gen.vaultKey;
+          await bfs.initVault(targetStore, vk, { deviceId: "browser", authorNote: "Initialize private file system" });
           state.store = targetStore;
-          state.auth = vaultKey;
+          state.auth = vk;
+          vk = null;
           state.vaultName = storeLabel;
-          state.keyFileText = keyFileText;
-          state.keyPassphrase = pass;
+          state.keyFileText = gen.keyFileText;
           state.currentPath = "/";
           state.leaseFolder = "/";
           state.showBackup = true;
+          state.memoryDirty = targetStore.kind === "memory";
+          state.confirmLock = false;
           state.statusMsg = targetStore.kind === "directory-handle"
             ? `Created and linked to local folder "${targetStore.name}". Save your key file or recovery sheet below.`
-            : "Created locally in this browser. Save your key file below, and export .bravefs or link a local folder when ready.";
-          renderFolders();
+            : "Created in browser memory. Save your key file below, and use Export .bravefs or Save to folder before closing this tab.";
         } catch (e) {
+          vk?.wipe?.();
           if (e?.name !== "AbortError") state.errorMsg = e?.message || "Could not create file system.";
+        } finally {
+          state.busy = false;
           renderFolders();
         }
       },
@@ -540,10 +907,10 @@ export async function mountFilesRoom(mount) {
       try {
         const mem = await bfs.MemoryStore.fromFileList(dirFallbackInput.files);
         const firstRel = dirFallbackInput.files[0]?.webkitRelativePath || "folder";
+        clearPendingArchive();
+        clearPendingOpen();
         state.pendingOpenStore = mem;
         state.pendingOpenLabel = firstRel.split("/")[0] || "Selected folder";
-        state.pendingArchiveBytes = null;
-        state.pendingArchiveInfo = null;
         renderFolders();
       } catch (e) {
         state.errorMsg = e?.message || "Could not read selected folder.";
@@ -556,22 +923,8 @@ export async function mountFilesRoom(mount) {
     const archInput = el("input", { type: "file", class: "sr-only", accept: ".bravefs,.pivault,.bne2", "aria-label": "Choose .bravefs file" });
     archInput.addEventListener("change", async () => {
       const f = archInput.files?.[0];
-      if (!f) return;
-      state.errorMsg = "";
-      try {
-        const bytes = new Uint8Array(await f.arrayBuffer());
-        state.pendingArchiveBytes = bytes;
-        state.pendingArchiveName = f.name;
-        state.pendingArchiveInfo = bfs.inspectOfflineArchiveHeader(bytes);
-        state.pendingOpenStore = null;
-        state.pendingOpenLabel = "";
-        renderFolders();
-      } catch (e) {
-        state.errorMsg = e?.message || "Could not recognize archive file.";
-        renderFolders();
-      } finally {
-        archInput.value = "";
-      }
+      archInput.value = "";
+      if (f) await loadArchiveFileObject(f);
     });
 
     const openFolderBtn = el("button", {
@@ -583,17 +936,21 @@ export async function mountFilesRoom(mount) {
         if (hasDirPicker) {
           try {
             let handle;
-            try { handle = await window.showDirectoryPicker({ mode: "readwrite" }); }
-            catch { handle = await window.showDirectoryPicker({ mode: "read" }); }
+            try {
+              handle = await window.showDirectoryPicker({ mode: "readwrite" });
+            } catch (err) {
+              if (err?.name === "AbortError") return;
+              handle = await window.showDirectoryPicker({ mode: "read" });
+            }
             let ro = false;
             try {
               const perm = await handle.queryPermission?.({ mode: "readwrite" });
               if (perm && perm !== "granted") ro = true;
             } catch {}
+            clearPendingArchive();
+            clearPendingOpen();
             state.pendingOpenStore = new bfs.DirectoryHandleStore(handle, { readOnly: ro });
             state.pendingOpenLabel = handle.name || "Local folder";
-            state.pendingArchiveBytes = null;
-            state.pendingArchiveInfo = null;
             state.errorMsg = "";
             renderFolders();
             return;
@@ -615,37 +972,70 @@ export async function mountFilesRoom(mount) {
 
     const openCard = el("div", { class: "panel-card" },
       el("strong", { class: "card-h", text: "Open an existing file system" }),
-      el("p", { class: "caption", text: "Open an encrypted folder from disk, USB, or cloud sync using your key file, recovery seed, or a scoped folder lease." }),
+      el("p", { class: "caption", text: "Open an encrypted folder from disk, USB, or cloud sync using your key file, recovery seed, split key pieces, or a scoped folder lease." }),
       dirFallbackInput,
       archInput,
       el("div", { class: "row" }, openFolderBtn, openArchiveBtn)
     );
 
-    // Unlock form for selected folder
+    // Unlock form for selected folder (preserves chosen .bravefs-key and pasted text on wrong password!)
     if (state.pendingOpenStore) {
-      let keyFileStr = "";
-      let needsPass = false;
+      const needsPass = state.pendingKeyFileText ? bfs.isEncryptedKeyFileText(state.pendingKeyFileText) : false;
       const keyFileIn = el("input", { type: "file", class: "sr-only", accept: ".bravefs-key,.json,.txt", "aria-label": "Choose .bravefs-key file" });
-      const keyStatus = el("span", { class: "caption", text: "No key file chosen" });
+      const keyStatus = el("span", {
+        class: "caption",
+        text: state.pendingKeyFileName
+          ? (needsPass ? `${state.pendingKeyFileName} (password protected)` : `${state.pendingKeyFileName} ready`)
+          : "No key file chosen",
+      });
       const credIn = el("textarea", {
         class: "input fs-cred-in",
         rows: "2",
-        placeholder: "Or paste BRAVEFS-SEED-V1-... recovery seed or BNELEASE1.... lease token",
+        placeholder: "Or paste BRAVEFS-SEED-V1-..., 2+ BNSHARE1-... split pieces, or BNELEASE1.... lease",
+      });
+      credIn.value = state.pendingCredText;
+      credIn.addEventListener("input", () => {
+        state.pendingCredText = credIn.value;
       });
       const keyPassIn = el("input", {
         type: "password",
         class: "input",
         placeholder: "Key file password (if protected)",
-        hidden: true,
+        hidden: !needsPass,
+      });
+      const classicalChk = el("input", {
+        type: "checkbox",
+        id: "fs-unlock-classical",
+        checked: state.pendingClassicalMode,
+      });
+      classicalChk.addEventListener("change", () => {
+        state.pendingClassicalMode = classicalChk.checked;
+      });
+      const classicalRow = el("label", {
+        class: "chk-row",
+        hidden: !state.pendingClassicalMode && !/^BRAVEFS-SEED-V1E?|^BNSHARE1-/i.test(state.pendingCredText.trim()),
+      }, classicalChk, el("span", { text: "Classical Ed25519-only file system (no SLH-DSA signature)" }));
+      credIn.addEventListener("input", () => {
+        const t = credIn.value.trim();
+        classicalRow.hidden = !state.pendingClassicalMode && !/^BRAVEFS-SEED-V1E?|^BNSHARE1-/i.test(t);
+      });
+
+      const unlockErr = el("p", {
+        class: "alert-err",
+        role: "alert",
+        text: state.errorMsg || "",
+        hidden: !state.errorMsg,
       });
 
       keyFileIn.addEventListener("change", async () => {
         const f = keyFileIn.files?.[0];
         if (!f) return;
-        keyFileStr = await f.text();
-        needsPass = bfs.isEncryptedKeyFileText(keyFileStr);
-        keyPassIn.hidden = !needsPass;
-        keyStatus.textContent = needsPass ? `${f.name} (password protected)` : `${f.name} ready`;
+        state.pendingKeyFileText = await f.text();
+        state.pendingKeyFileName = f.name;
+        const enc = bfs.isEncryptedKeyFileText(state.pendingKeyFileText);
+        keyPassIn.hidden = !enc;
+        keyStatus.textContent = enc ? `${f.name} (password protected)` : `${f.name} ready`;
+        if (enc) keyPassIn.focus();
       });
 
       const unlockBtn = el("button", {
@@ -654,11 +1044,16 @@ export async function mountFilesRoom(mount) {
         class: "btn-primary btn-sm",
         text: "Unlock folder",
         onclick: async () => {
+          if (state.busy) return;
+          state.busy = true;
           unlockBtn.disabled = true;
           unlockBtn.textContent = "Verifying & unlocking...";
           state.errorMsg = "";
+          unlockErr.hidden = true;
+          let vk = null;
           try {
             const pasted = credIn.value.trim();
+            state.pendingCredText = credIn.value;
             if (pasted.startsWith("BNELEASE1.")) {
               const lease = await bfs.parseAndVerifyLease(pasted);
               await bfs.listPath(state.pendingOpenStore, lease, lease.subtreePath);
@@ -666,27 +1061,51 @@ export async function mountFilesRoom(mount) {
               state.auth = lease;
               state.vaultName = lease.label || state.pendingOpenLabel;
               state.currentPath = lease.subtreePath;
-              state.pendingOpenStore = null;
+              state.memoryDirty = false;
+              clearPendingOpen();
               state.statusMsg = `Opened leased folder ${lease.subtreePath} (${lease.mode === "ro" ? "read-only" : "propose edits"}).`;
             } else {
-              const src = pasted || keyFileStr;
-              const vk = await bfs.loadVaultKey(src, { passphrase: keyPassIn.value });
+              const sigModeOpt = classicalChk.checked ? "ed25519" : null;
+              const shareTokens = parseShamirShareTokens(pasted);
+              if (shareTokens.length > 0) {
+                if (shareTokens.length < 2) {
+                  throw new Error("Paste at least 2 split key pieces (BNSHARE1-...) to recover your key.");
+                }
+                const rec = await bfs.recoverVaultKeyFromShares(shareTokens, { sigMode: sigModeOpt || "hybrid" });
+                vk = rec.vaultKey;
+              } else {
+                const src = pasted || state.pendingKeyFileText;
+                vk = await bfs.loadVaultKey(src, { passphrase: keyPassIn.value, sigMode: sigModeOpt });
+              }
               const head = await state.pendingOpenStore.getHead("main");
               if (!head) throw new Error("This folder does not contain an initialized private file system (missing heads/main).");
               await bfs.verifyAndReadSnapshot(state.pendingOpenStore, head, { vaultKey: vk, allowProposal: false });
+              const keyOut = state.pendingKeyFileText || await bfs.serializeVaultKey(vk, { passphrase: keyPassIn.value });
               state.store = state.pendingOpenStore;
               state.auth = vk;
-              state.vaultName = vk.label || state.pendingOpenLabel;
-              state.keyFileText = keyFileStr || await bfs.serializeVaultKey(vk, { passphrase: keyPassIn.value });
+              vk = null;
+              state.vaultName = state.auth.label || state.pendingOpenLabel;
+              state.keyFileText = keyOut;
               state.currentPath = "/";
               state.leaseFolder = "/";
-              state.pendingOpenStore = null;
+              state.memoryDirty = false;
+              clearPendingOpen();
               state.statusMsg = "Unlocked and verified latest signed snapshot.";
             }
+            state.busy = false;
             renderFolders();
           } catch (e) {
-            state.errorMsg = e?.message || "Could not unlock folder.";
-            renderFolders();
+            vk?.wipe?.();
+            const msg = e?.message || "Could not unlock folder.";
+            if (/PQ signature downgrade rejected/i.test(msg)) {
+              classicalRow.hidden = false;
+            }
+            state.errorMsg = msg;
+            unlockErr.textContent = msg;
+            unlockErr.hidden = false;
+            unlockBtn.disabled = false;
+            unlockBtn.textContent = "Unlock folder";
+            state.busy = false;
           }
         },
       });
@@ -695,7 +1114,7 @@ export async function mountFilesRoom(mount) {
         el("div", { class: "fs-unlock-box" },
           el("div", { class: "row fs-between" },
             el("span", { class: "pill-verd", text: `Folder: ${state.pendingOpenLabel}` }),
-            el("button", { type: "button", class: "quiet-btn", text: "Clear", onclick: () => { state.pendingOpenStore = null; renderFolders(); } })
+            el("button", { type: "button", class: "quiet-btn", text: "Clear", onclick: () => { clearPendingOpen(); state.errorMsg = ""; renderFolders(); } })
           ),
           keyFileIn,
           el("div", { class: "row" },
@@ -704,58 +1123,110 @@ export async function mountFilesRoom(mount) {
           ),
           credIn,
           keyPassIn,
+          classicalRow,
+          unlockErr,
           unlockBtn
         )
       );
     }
 
-    // Unlock form for selected .bravefs / .pivault archive
+    // Unlock form for selected .bravefs / .pivault archive (separate key vs archive passwords!)
     if (state.pendingArchiveBytes && state.pendingArchiveInfo) {
       const info = state.pendingArchiveInfo;
-      let keyFileStr = "";
+      const archKeyEnc = state.pendingArchKeyFileText ? bfs.isEncryptedKeyFileText(state.pendingArchKeyFileText) : false;
       const secretIn = el("input", {
         type: "password",
         class: "input",
-        placeholder: info.kind === "pivault" ? "Paste BRAVEFS-SEED-V1-... or choose .bravefs-key below" : (info.needsPassphrase ? "Archive password" : "Archive unlock code (XXXX-XXXX-...)"),
+        placeholder: info.kind === "pivault"
+          ? "Paste BRAVEFS-SEED-V1-... or 2+ BNSHARE1-... pieces, or choose .bravefs-key"
+          : (info.needsPassphrase && !info.needsUnlockCode ? "Archive password" : "Archive unlock code (XXXX-XXXX-...)"),
       });
-      const passInArch = el("input", {
+      const keyPassInArch = el("input", {
         type: "password",
+        id: "fs-arch-key-pass",
         class: "input",
-        placeholder: info.kind === "pivault" ? "Key / archive password (if set)" : "Additional password (if set)",
-        hidden: !(info.kind === "pivault" || (info.needsPassphrase && info.needsUnlockCode)),
+        placeholder: "Key file password",
+        hidden: !(info.kind === "pivault" && archKeyEnc),
+      });
+      const archivePassInArch = el("input", {
+        type: "password",
+        id: "fs-arch-pass",
+        class: "input",
+        placeholder: info.kind === "pivault" ? "Archive shared password" : "Additional archive password",
+        hidden: !(info.kind === "pivault" ? info.needsPassphrase : (info.needsPassphrase && info.needsUnlockCode)),
       });
       const keyFileIn = el("input", { type: "file", class: "sr-only", accept: ".bravefs-key,.json,.txt" });
-      const keyLbl = el("span", { class: "caption", text: "" });
+      const keyLbl = el("span", { class: "caption", text: state.pendingArchKeyFileName ? `${state.pendingArchKeyFileName} loaded` : "" });
+      const archErr = el("p", {
+        class: "alert-err",
+        role: "alert",
+        text: state.errorMsg || "",
+        hidden: !state.errorMsg,
+      });
+
       keyFileIn.addEventListener("change", async () => {
         const f = keyFileIn.files?.[0];
         if (!f) return;
-        keyFileStr = await f.text();
-        keyLbl.textContent = `${f.name} loaded`;
-        passInArch.hidden = false;
+        state.pendingArchKeyFileText = await f.text();
+        state.pendingArchKeyFileName = f.name;
+        const enc = bfs.isEncryptedKeyFileText(state.pendingArchKeyFileText);
+        keyLbl.textContent = enc ? `${f.name} (password protected)` : `${f.name} loaded`;
+        keyPassInArch.hidden = !enc;
+        if (enc) keyPassInArch.focus();
       });
+
       const openArchBtn = el("button", {
         type: "button",
+        id: "fs-unlock-arch-btn",
         class: "btn-primary btn-sm",
         text: "Unlock archive",
         onclick: async () => {
+          if (state.busy) return;
+          state.busy = true;
           openArchBtn.disabled = true;
           openArchBtn.textContent = "Decrypting archive...";
           state.errorMsg = "";
+          archErr.hidden = true;
+          let vk = null;
           try {
             let unpacked;
             if (info.kind === "pivault") {
-              const vk = await bfs.loadVaultKey(keyFileStr || secretIn.value.trim(), { passphrase: passInArch.value });
-              unpacked = await bfs.extractOfflineArchive(state.pendingArchiveBytes, { vaultKey: vk, passphrase: passInArch.value });
-              vk.wipe();
+              const rawCred = state.pendingArchKeyFileText || secretIn.value.trim();
+              const shareTokens = parseShamirShareTokens(rawCred);
+              if (shareTokens.length > 0) {
+                if (shareTokens.length < 2) throw new Error("Paste at least 2 split key pieces (BNSHARE1-...).");
+                vk = (await bfs.recoverVaultKeyFromShares(shareTokens)).vaultKey;
+              } else {
+                vk = await bfs.loadVaultKey(rawCred, { passphrase: keyPassInArch.value });
+              }
+              try {
+                unpacked = await bfs.extractOfflineArchive(state.pendingArchiveBytes, {
+                  vaultKey: vk,
+                  passphrase: archivePassInArch.value,
+                });
+              } finally {
+                vk.wipe();
+                vk = null;
+              }
             } else if (info.needsPassphrase && !info.needsUnlockCode) {
               unpacked = await bfs.extractOfflineArchive(state.pendingArchiveBytes, { passphrase: secretIn.value });
             } else {
-              unpacked = await bfs.extractOfflineArchive(state.pendingArchiveBytes, { unlockCode: secretIn.value.trim(), passphrase: passInArch.value });
+              unpacked = await bfs.extractOfflineArchive(state.pendingArchiveBytes, {
+                unlockCode: secretIn.value.trim(),
+                passphrase: archivePassInArch.value,
+              });
             }
+            state.busy = false;
             await openArchiveInMemory(unpacked, state.pendingArchiveName);
           } catch (e) {
-            state.errorMsg = e?.message || "Could not unlock archive.";
-            renderFolders();
+            vk?.wipe?.();
+            const msg = e?.message || "Could not unlock archive.";
+            state.errorMsg = msg;
+            archErr.textContent = msg;
+            archErr.hidden = false;
+            openArchBtn.disabled = false;
+            openArchBtn.textContent = "Unlock archive";
+            state.busy = false;
           }
         },
       });
@@ -763,22 +1234,41 @@ export async function mountFilesRoom(mount) {
         el("div", { class: "fs-unlock-box" },
           el("div", { class: "row fs-between" },
             el("span", { class: "pill-verd", text: `Archive: ${state.pendingArchiveName}` }),
-            el("button", { type: "button", class: "quiet-btn", text: "Clear", onclick: () => { state.pendingArchiveBytes = null; state.pendingArchiveInfo = null; renderFolders(); } })
+            el("button", { type: "button", class: "quiet-btn", text: "Clear", onclick: () => { clearPendingArchive(); state.errorMsg = ""; renderFolders(); } })
           ),
           info.kind === "pivault" ? el("div", { class: "row" }, keyFileIn, el("button", { type: "button", class: "btn-outline btn-sm", text: "Choose .bravefs-key", onclick: () => keyFileIn.click() }), keyLbl) : null,
           secretIn,
-          passInArch,
+          keyPassInArch,
+          archivePassInArch,
+          archErr,
           openArchBtn
         )
       );
     }
 
-    if (state.errorMsg) paneFolders.append(el("p", { class: "alert-err", role: "alert", text: state.errorMsg }));
+    if (state.errorMsg && !state.pendingOpenStore && !state.pendingArchiveBytes) {
+      paneFolders.append(el("p", { class: "alert-err", role: "alert", text: state.errorMsg }));
+    }
     paneFolders.append(createCard, el("div", { class: "divider-or", text: "or" }), openCard);
   }
 
   async function renderExplorer() {
-    paneFolders.textContent = "";
+    const myGen = ++explorerGen;
+
+    // Refresh signed history automatically if History & Verify is open after a mutation
+    if (isOwner() && state.showHistory && !state.historyData) {
+      try {
+        const log = await bfs.vaultLog(state.store, state.auth, { limit: 25 });
+        if (myGen !== explorerGen) return;
+        state.historyData = log;
+      } catch (e) {
+        if (myGen !== explorerGen) return;
+        state.errorMsg = e?.message || "Could not load history.";
+        state.historyData = [];
+      }
+    }
+
+    if (myGen !== explorerGen) return;
 
     let badgeText = "Owner · read-write";
     let badgeClass = "pill-verd";
@@ -794,6 +1284,9 @@ export async function mountFilesRoom(mount) {
     } else if (state.store?.readOnly) {
       badgeText = "Owner · read-only folder";
       badgeClass = "pill-code";
+    } else if (isMemoryVault()) {
+      badgeText = state.memoryDirty ? "Session only (unsaved)" : "Session only (browser memory)";
+      badgeClass = state.memoryDirty ? "pill-warn" : "pill-code";
     }
 
     const hasDirPicker = typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
@@ -810,12 +1303,8 @@ export async function mountFilesRoom(mount) {
         id: "fs-history-btn",
         class: state.showHistory ? "quiet-btn is-on" : "quiet-btn",
         text: "History & Verify",
-        onclick: async () => {
+        onclick: () => {
           state.showHistory = !state.showHistory;
-          if (state.showHistory && !state.historyData) {
-            try { state.historyData = await bfs.vaultLog(state.store, state.auth, { limit: 25 }); }
-            catch (e) { state.errorMsg = e?.message || "Could not load history."; }
-          }
           renderFolders();
         },
       }));
@@ -825,73 +1314,89 @@ export async function mountFilesRoom(mount) {
         type: "button",
         id: "fs-export-btn",
         class: "quiet-btn",
+        disabled: state.busy,
         text: "Export .bravefs",
-        onclick: async () => {
-          state.busy = true;
-          state.errorMsg = "";
-          state.statusMsg = "Exporting self-contained .bravefs archive...";
-          renderFolders();
-          try {
-            const exp = await bfs.exportSubtreeOffline(state.store, state.auth, { subtreePath: state.currentPath, format: "bundle" });
-            const fn = `${slugName(state.vaultName, "private-files")}.bravefs`;
-            triggerDownload(exp.archiveBytes, fn, "application/octet-stream");
-            state.lastExport = { fileName: fn, unlockCode: exp.unlockCode, fileCount: exp.fileCount, bytes: exp.bytes };
-            state.statusMsg = `Downloaded ${fn} (${exp.fileCount} files). Save the unlock code below separately.`;
-          } catch (e) {
-            state.errorMsg = e?.message || "Export failed.";
-            state.statusMsg = "";
-          } finally {
-            state.busy = false;
-            renderFolders();
-          }
-        },
+        onclick: () => runExportOffline(),
       }));
     }
-    if (isOwner() && state.store?.kind === "memory" && hasDirPicker) {
+    if (isMemoryVault() && hasDirPicker) {
       actionPills.push(el("button", {
         type: "button",
+        id: "fs-save-folder-btn",
         class: "quiet-btn",
+        disabled: state.busy,
         text: "Save to folder",
-        onclick: async () => {
-          try {
-            const handle = await window.showDirectoryPicker({ mode: "readwrite" });
-            const diskStore = new bfs.DirectoryHandleStore(handle, { readOnly: false });
-            await state.store.copyToStore(diskStore);
-            state.store = diskStore;
-            state.statusMsg = `Saved encrypted store to folder "${handle.name}". Edits now write directly to disk.`;
-            renderFolders();
-          } catch (e) {
-            if (e?.name !== "AbortError") { state.errorMsg = e?.message || "Could not link folder."; renderFolders(); }
-          }
-        },
+        onclick: () => runSaveToFolder(),
       }));
     }
     actionPills.push(el("button", {
       type: "button",
+      id: "fs-lock-btn",
       class: "quiet-btn",
       text: "Lock",
-      onclick: () => { resetSession(); renderFolders(); },
+      onclick: () => {
+        if (isMemoryVault() && state.memoryDirty) {
+          state.confirmLock = true;
+          renderFolders();
+          return;
+        }
+        resetSession();
+        renderFolders();
+      },
     }));
 
-    paneFolders.append(
+    const frag = document.createDocumentFragment();
+    frag.append(
       el("div", { class: "fs-head-bar" },
         el("div", { class: "fs-head-meta" },
           el("strong", { class: "card-h", text: state.vaultName || "Private file system" }),
-          el("span", { class: badgeClass, text: badgeText }),
+          el("span", { class: badgeClass, id: "fs-mode-badge", text: badgeText }),
           state.verifyResult?.ok
-            ? el("span", { class: "pill-verd", text: `Verified · ${state.verifyResult.snapshotsVerified} snapshots` })
+            ? el("span", {
+                class: "pill-verd",
+                id: "fs-verified-badge",
+                text: `Verified · ${state.verifyResult.snapshotsVerified} snapshot${state.verifyResult.snapshotsVerified === 1 ? "" : "s"}`,
+              })
             : null
         ),
         el("div", { class: "row fs-actions-row" }, ...actionPills)
       )
     );
 
-    if (state.errorMsg) paneFolders.append(el("p", { class: "alert-err", role: "alert", text: state.errorMsg }));
-    if (state.statusMsg) paneFolders.append(el("p", { class: "note-callout", role: "status", text: state.statusMsg }));
+    // Calm, honest persistence notice for browser-memory sessions
+    if (isMemoryVault()) {
+      frag.append(
+        el("p", {
+          class: "fs-session-note",
+          id: "fs-memory-notice",
+          text: hasDirPicker
+            ? "This file system is stored in browser memory only. Use Save to folder or Export .bravefs before closing this tab."
+            : "This browser does not support direct folder writes. Edits stay in browser memory until you click Export .bravefs.",
+        })
+      );
+    }
+
+    // Inline Lock confirmation guard for unsaved in-memory sessions
+    if (state.confirmLock && isMemoryVault() && state.memoryDirty) {
+      frag.append(
+        el("div", { class: "fs-lock-confirm", id: "fs-lock-confirm", role: "alert" },
+          el("span", { text: "This file system is only in browser memory. Export .bravefs or Save to folder first, or click Lock anyway to wipe it from memory." }),
+          el("div", { class: "row" },
+            el("button", { type: "button", class: "btn-primary btn-sm", disabled: state.busy, text: "Export .bravefs", onclick: () => runExportOffline() }),
+            hasDirPicker ? el("button", { type: "button", class: "btn-outline btn-sm", disabled: state.busy, text: "Save to folder", onclick: () => runSaveToFolder() }) : null,
+            el("button", { type: "button", class: "quiet-btn", text: "Cancel", onclick: () => { state.confirmLock = false; renderFolders(); } }),
+            el("button", { type: "button", id: "fs-lock-anyway-btn", class: "btn-burn-soft", text: "Lock anyway", onclick: () => { resetSession(); renderFolders(); } })
+          )
+        )
+      );
+    }
+
+    if (state.errorMsg) frag.append(el("p", { class: "alert-err", role: "alert", text: state.errorMsg }));
+    if (state.statusMsg) frag.append(el("p", { class: "note-callout", role: "status", text: state.statusMsg }));
 
     // Export unlock code callout
     if (state.lastExport) {
-      paneFolders.append(
+      frag.append(
         el("div", { class: "panel-card" },
           el("div", { class: "row fs-between" },
             el("strong", { class: "label-sm", text: `Offline archive unlock code (${state.lastExport.fileName})` }),
@@ -926,7 +1431,7 @@ export async function mountFilesRoom(mount) {
           });
         },
       });
-      paneFolders.append(
+      frag.append(
         el("div", { class: "panel-card fs-backup-card" },
           el("div", { class: "row fs-between" },
             el("strong", { class: "label-sm", text: "Save your private key" }),
@@ -1018,6 +1523,7 @@ export async function mountFilesRoom(mount) {
         type: "button",
         id: "fs-newfolder-confirm",
         class: "btn-primary btn-sm",
+        disabled: state.busy,
         text: "Create",
         onclick: async () => {
           const val = newFolderIn.value.trim();
@@ -1031,56 +1537,142 @@ export async function mountFilesRoom(mount) {
       if (e.key === "Escape") { newFolderForm.hidden = true; newFolderIn.value = ""; }
     });
 
-    const toolBar = el("div", { class: "fs-nav-bar" }, crumbs, filterIn);
-    paneFolders.append(toolBar);
+    frag.append(el("div", { class: "fs-nav-bar" }, crumbs, filterIn));
 
     if (canWrite()) {
       const dropBar = el("div", { class: "fs-drop-bar" },
         uploadInput,
-        el("button", { type: "button", id: "fs-add-files-btn", class: "btn-primary btn-sm", text: "Add files", onclick: () => uploadInput.click() }),
+        el("button", { type: "button", id: "fs-add-files-btn", class: "btn-primary btn-sm", disabled: state.busy, text: "Add files", onclick: () => uploadInput.click() }),
         el("button", {
           type: "button",
           id: "fs-new-folder-btn",
           class: "btn-outline btn-sm",
+          disabled: state.busy,
           text: "New folder",
           onclick: () => { newFolderForm.hidden = !newFolderForm.hidden; if (!newFolderForm.hidden) newFolderIn.focus(); },
         }),
-        el("span", { class: "caption", text: isProposeLease() ? "Drops stage signed proposals for owner approval" : "Or drop files anywhere in this list" })
+        el("span", { class: "caption", text: isProposeLease() ? "Drops stage signed proposals for owner approval" : "Or drop files or folders anywhere here" })
       );
-      paneFolders.append(dropBar, newFolderForm);
+      frag.append(dropBar, newFolderForm);
     }
 
     const listHost = el("div", { class: "fs-list-host" });
-    if (canWrite()) {
-      listHost.addEventListener("dragover", (e) => { e.preventDefault(); listHost.classList.add("is-drag"); });
-      listHost.addEventListener("dragleave", () => listHost.classList.remove("is-drag"));
-      listHost.addEventListener("drop", async (e) => {
-        e.preventDefault();
-        listHost.classList.remove("is-drag");
-        if (e.dataTransfer?.files?.length) await addFilesToCurrentDir(e.dataTransfer.files);
-      });
+    frag.append(listHost);
+
+    // History & Verify drawer placed below the file list so folders & files always stay front and center
+    if (isOwner() && state.showHistory) {
+      const histCard = el("div", { class: "panel-card", id: "fs-history-panel" },
+        el("div", { class: "row fs-between" },
+          el("strong", { class: "label-sm", text: "Signed history & verification" }),
+          el("div", { class: "row" },
+            el("button", {
+              type: "button",
+              id: "fs-verify-dag-btn",
+              class: "btn-primary btn-sm",
+              disabled: state.busy,
+              text: "Verify all signatures",
+              onclick: async () => {
+                if (state.busy) return;
+                state.errorMsg = "";
+                try {
+                  state.verifyResult = await bfs.verifyVaultDag(state.store, state.auth);
+                  state.historyData = await bfs.vaultLog(state.store, state.auth, { limit: 25 });
+                } catch (e) {
+                  state.verifyResult = { ok: false, error: e?.message || "Verification failed" };
+                }
+                renderFolders();
+              },
+            }),
+            el("button", { type: "button", class: "quiet-btn", text: "Close", onclick: () => { state.showHistory = false; renderFolders(); } })
+          )
+        )
+      );
+      if (state.verifyResult) {
+        histCard.append(
+          state.verifyResult.ok
+            ? el("span", {
+                class: "pill-verd",
+                text: `Verified · ${state.verifyResult.snapshotsVerified} snapshot${state.verifyResult.snapshotsVerified === 1 ? "" : "s"} · ${state.verifyResult.hybridPqSignatures} Ed25519 + SLH-DSA`,
+              })
+            : el("p", { class: "alert-err", text: state.verifyResult.error })
+        );
+      }
+      const commits = state.historyData || [];
+      if (commits.length) {
+        const list = el("div", { class: "fs-hist-list" });
+        commits.forEach((c) => {
+          const isCur = Boolean(c.isCurrent);
+          list.append(
+            el("div", { class: "fs-hist-row" },
+              el("div", { class: "fs-hist-info" },
+                el("span", { class: "mono fs-seq", text: `#${c.seq}` }),
+                el("strong", { class: "fs-hist-note", text: c.authorNote || "Snapshot" }),
+                el("span", { class: "caption", text: `${shortDate(c.timestamp)} · ${c.deviceId || "local"} · ${c.sigAlg}` })
+              ),
+              !isCur && c.kind === "commit" && canWrite()
+                ? el("button", {
+                    type: "button",
+                    class: "quiet-btn",
+                    disabled: state.busy,
+                    text: "Restore",
+                    onclick: async () => {
+                      if (state.busy) return;
+                      state.busy = true;
+                      state.errorMsg = "";
+                      renderFolders();
+                      try {
+                        const r = await bfs.restoreSnapshot(state.store, state.auth, c.snapId);
+                        markMutated();
+                        await clampCurrentPathToExisting();
+                        state.historyData = await bfs.vaultLog(state.store, state.auth, { limit: 25 });
+                        state.statusMsg = `Restored snapshot #${c.seq} as new snapshot #${r.seq}.`;
+                      } catch (e) {
+                        state.errorMsg = e?.message || "Restore failed.";
+                      } finally {
+                        state.busy = false;
+                        renderFolders();
+                      }
+                    },
+                  })
+                : isCur ? el("span", { class: "pill-code", text: "Current" }) : null
+            )
+          );
+        });
+        histCard.append(list);
+      }
+      frag.append(histCard);
     }
-    paneFolders.append(listHost);
+
+    // Swap DOM atomically only after async checks pass
+    paneFolders.textContent = "";
+    paneFolders.append(frag);
 
     async function renderListingOnly() {
-      listHost.textContent = "";
+      const myListGen = ++listGen;
+      const q = state.filter.trim();
+      let entries;
       try {
-        let entries;
-        const q = state.filter.trim();
         if (isArchiveMode()) {
-          entries = q
-            ? [...state.auth.files.values()].filter((f) => f.path.toLowerCase().includes(q.toLowerCase())).map((f) => ({ name: f.path.slice(1), path: f.path, kind: "file", size: f.size, mtime: f.mtime, mime: f.mime, bytes: f.bytes }))
-            : listArchiveDir(state.currentPath);
+          entries = q ? searchArchive(state.currentPath, q) : listArchiveDir(state.currentPath);
         } else if (q) {
           entries = await bfs.searchFiles(state.store, state.auth, q, { pathPrefix: state.currentPath, matchContent: false });
         } else {
           entries = await bfs.listPath(state.store, state.auth, state.currentPath);
         }
-        entries.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1));
-        if (!entries.length) {
-          listHost.append(el("p", { class: "caption fs-empty", text: q ? "No matching files or folders." : "This folder is empty. Add files or create a subfolder above." }));
-          return;
-        }
+      } catch (e) {
+        if (myListGen !== listGen || !listHost.isConnected) return;
+        listHost.textContent = "";
+        listHost.append(el("p", { class: "alert-err", text: e?.message || "Could not list folder." }));
+        return;
+      }
+
+      if (myListGen !== listGen || !listHost.isConnected) return;
+
+      entries.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1));
+      const rowsFrag = document.createDocumentFragment();
+      if (!entries.length) {
+        rowsFrag.append(el("p", { class: "caption fs-empty", text: q ? "No matching files or folders." : "This folder is empty. Add files or create a subfolder above." }));
+      } else {
         for (const entry of entries) {
           const row = el("div", { class: "fs-row" });
           const mainBtn = el("button", {
@@ -1143,17 +1735,38 @@ export async function mountFilesRoom(mount) {
             btns.append(el("button", {
               type: "button",
               class: "quiet-btn",
+              disabled: state.busy,
               text: "Rename",
               onclick: () => {
-                const renIn = el("input", { type: "text", class: "input fs-inline-ren", value: entry.name });
-                const saveBtn = el("button", { type: "button", class: "quiet-btn", text: "Save", onclick: () => renameEntry(entry, renIn.value) });
+                if (state.busy) return;
+                const renIn = el("input", { type: "text", class: "input fs-inline-ren", value: entry.name, "aria-label": `New name for ${entry.name}` });
+                const renErr = el("span", { class: "fs-ren-err", role: "alert", hidden: true });
+                const submitRename = () => {
+                  const trimmed = renIn.value.trim();
+                  if (!trimmed) {
+                    renErr.textContent = "Name cannot be empty.";
+                    renErr.hidden = false;
+                    renIn.focus();
+                    return;
+                  }
+                  if (trimmed === entry.name) {
+                    renderListingOnly();
+                    return;
+                  }
+                  renameEntry(entry, trimmed);
+                };
+                const saveBtn = el("button", { type: "button", class: "quiet-btn", text: "Save", onclick: submitRename });
                 const cancelBtn = el("button", { type: "button", class: "quiet-btn", text: "Cancel", onclick: () => renderListingOnly() });
+                renIn.addEventListener("input", () => { if (!renErr.hidden && renIn.value.trim()) renErr.hidden = true; });
                 renIn.addEventListener("keydown", (e) => {
-                  if (e.key === "Enter") { e.preventDefault(); renameEntry(entry, renIn.value); }
+                  if (e.key === "Enter") { e.preventDefault(); submitRename(); }
                   if (e.key === "Escape") renderListingOnly();
                 });
                 row.textContent = "";
-                row.append(renIn, el("div", { class: "fs-row-btns" }, saveBtn, cancelBtn));
+                row.append(
+                  el("div", { class: "fs-ren-wrap" }, renIn, renErr),
+                  el("div", { class: "fs-row-btns" }, saveBtn, cancelBtn)
+                );
                 renIn.focus();
                 renIn.select();
               },
@@ -1163,93 +1776,20 @@ export async function mountFilesRoom(mount) {
             btns.append(el("button", {
               type: "button",
               class: "quiet-btn fs-del-btn",
+              disabled: state.busy,
               text: "Delete",
               onclick: () => deleteEntry(entry),
             }));
           }
           row.append(mainBtn, btns);
-          listHost.append(row);
+          rowsFrag.append(row);
         }
-      } catch (e) {
-        listHost.append(el("p", { class: "alert-err", text: e?.message || "Could not list folder." }));
       }
+      listHost.textContent = "";
+      listHost.append(rowsFrag);
     }
-    await renderListingOnly();
 
-    // History & Verify drawer placed below the file list so folders & files always stay front and center
-    if (isOwner() && state.showHistory) {
-      const histCard = el("div", { class: "panel-card", id: "fs-history-panel" },
-        el("div", { class: "row fs-between" },
-          el("strong", { class: "label-sm", text: "Signed history & verification" }),
-          el("div", { class: "row" },
-            el("button", {
-              type: "button",
-              id: "fs-verify-dag-btn",
-              class: "btn-primary btn-sm",
-              text: "Verify all signatures",
-              onclick: async () => {
-                state.errorMsg = "";
-                try {
-                  state.verifyResult = await bfs.verifyVaultDag(state.store, state.auth);
-                  state.historyData = await bfs.vaultLog(state.store, state.auth, { limit: 25 });
-                } catch (e) {
-                  state.verifyResult = { ok: false, error: e?.message || "Verification failed" };
-                }
-                renderFolders();
-              },
-            }),
-            el("button", { type: "button", class: "quiet-btn", text: "Close", onclick: () => { state.showHistory = false; renderFolders(); } })
-          )
-        )
-      );
-      if (state.verifyResult) {
-        histCard.append(
-          state.verifyResult.ok
-            ? el("span", {
-                class: "pill-verd",
-                text: `Verified · ${state.verifyResult.snapshotsVerified} snapshot${state.verifyResult.snapshotsVerified === 1 ? "" : "s"} · ${state.verifyResult.hybridPqSignatures} Ed25519 + SLH-DSA`,
-              })
-            : el("p", { class: "alert-err", text: state.verifyResult.error })
-        );
-      }
-      const commits = state.historyData || [];
-      if (commits.length) {
-        const list = el("div", { class: "fs-hist-list" });
-        commits.forEach((c, idx) => {
-          list.append(
-            el("div", { class: "fs-hist-row" },
-              el("div", { class: "fs-hist-info" },
-                el("span", { class: "mono fs-seq", text: `#${c.seq}` }),
-                el("strong", { class: "fs-hist-note", text: c.authorNote || "Snapshot" }),
-                el("span", { class: "caption", text: `${shortDate(c.timestamp)} · ${c.deviceId || "local"} · ${c.sigAlg}` })
-              ),
-              idx > 0 && c.kind === "commit" && canWrite()
-                ? el("button", {
-                    type: "button",
-                    class: "quiet-btn",
-                    text: "Restore",
-                    onclick: async () => {
-                      state.busy = true;
-                      try {
-                        const r = await bfs.restoreSnapshot(state.store, state.auth, c.snapId);
-                        state.historyData = await bfs.vaultLog(state.store, state.auth, { limit: 25 });
-                        state.statusMsg = `Restored snapshot #${c.seq} as new snapshot #${r.seq}.`;
-                      } catch (e) {
-                        state.errorMsg = e?.message || "Restore failed.";
-                      } finally {
-                        state.busy = false;
-                        renderFolders();
-                      }
-                    },
-                  })
-                : idx === 0 ? el("span", { class: "pill-code", text: "Current" }) : null
-            )
-          );
-        });
-        histCard.append(list);
-      }
-      paneFolders.append(histCard);
-    }
+    await renderListingOnly();
   }
 
   function renderFolders() {
@@ -1258,12 +1798,13 @@ export async function mountFilesRoom(mount) {
   }
 
   // =========================================================================
-  // Sub-tab 2: Share & Agents (Scoped Leases & Proposal Review)
+  // Sub-tab 2: Share & Agents (Scoped Leases, Revocation & Proposal Review)
   // =========================================================================
 
   async function renderShare() {
-    paneShare.textContent = "";
+    const myGen = ++shareGen;
     if (!isOwner()) {
+      paneShare.textContent = "";
       paneShare.append(
         el("div", { class: "panel-card" },
           el("strong", { class: "card-h", text: "Open your file system as owner to share folders" }),
@@ -1276,7 +1817,34 @@ export async function mountFilesRoom(mount) {
 
     let dirs = ["/"];
     try { dirs = await bfs.listAllDirs(state.store, state.auth, "/"); } catch {}
-    if (!dirs.includes(state.leaseFolder)) state.leaseFolder = "/";
+    if (myGen !== shareGen) return;
+
+    let revState = { revokedLeaseIds: [], revokedSubtrees: {} };
+    try { revState = await bfs.getRevocationState(state.store, state.auth); } catch {}
+    if (myGen !== shareGen) return;
+
+    if (state.proposals === null) {
+      try {
+        const props = await bfs.listProposals(state.store, state.auth, { includeTextDiffs: true });
+        if (myGen !== shareGen) return;
+        state.proposals = props;
+      } catch (e) {
+        if (myGen !== shareGen) return;
+        state.proposals = [];
+        state.errorMsg = e?.message || "Could not load pending proposals.";
+      }
+    }
+
+    if (myGen !== shareGen) return;
+
+    // Normalize user-entered path cleanly (add leading /, strip trailing /) without EVER silently widening scope to "/"
+    let normalizedPreview = state.leaseFolder;
+    try {
+      normalizedPreview = normalizeLeaseInputPath(state.leaseFolder);
+      state.leaseFolder = normalizedPreview;
+    } catch {
+      normalizedPreview = state.leaseFolder;
+    }
 
     const folderIn = el("input", {
       type: "text",
@@ -1286,11 +1854,18 @@ export async function mountFilesRoom(mount) {
       placeholder: "/ or /Legal",
     });
     folderIn.addEventListener("input", () => { state.leaseFolder = folderIn.value; });
+    folderIn.addEventListener("blur", () => {
+      try {
+        const norm = normalizeLeaseInputPath(folderIn.value);
+        state.leaseFolder = norm;
+        folderIn.value = norm;
+      } catch {}
+    });
 
     const dirChips = el("div", { class: "endpoint-grid" },
       ...dirs.slice(0, 12).map((d) => el("button", {
         type: "button",
-        class: d === state.leaseFolder ? "endpoint-pill is-on" : "endpoint-pill",
+        class: d === normalizedPreview ? "endpoint-pill is-on" : "endpoint-pill",
         text: d,
         onclick: () => { state.leaseFolder = d; renderShare(); },
       }))
@@ -1334,7 +1909,7 @@ export async function mountFilesRoom(mount) {
       id: "fs-lease-label",
       class: "input",
       value: state.leaseLabel,
-      placeholder: "Optional label (e.g. Research assistant or Accountant review)",
+      placeholder: "e.g. Research assistant",
       maxlength: "64",
     });
     labelIn.addEventListener("input", () => { state.leaseLabel = labelIn.value; });
@@ -1343,27 +1918,43 @@ export async function mountFilesRoom(mount) {
       type: "button",
       id: "fs-create-lease-btn",
       class: "btn-primary",
+      disabled: state.busy,
       text: "Create lease",
       onclick: async () => {
+        if (state.busy) return;
+        state.busy = true;
         mintBtn.disabled = true;
         mintBtn.textContent = "Signing lease...";
         state.errorMsg = "";
         try {
-          state.lastLease = await bfs.mintLease(state.store, state.auth, folderIn.value.trim() || "/", {
+          const targetFolder = normalizeLeaseInputPath(folderIn.value);
+          state.leaseFolder = targetFolder;
+          const minted = await bfs.mintLease(state.store, state.auth, targetFolder, {
             mode: state.leaseMode,
             ttlSeconds: state.leaseTtl,
             label: labelIn.value.trim(),
           });
+          state.lastLease = minted;
+          state.sessionLeases.unshift({
+            ...minted,
+            label: labelIn.value.trim(),
+          });
+          state.statusMsg = `Signed ${minted.mode === "ro" ? "read-only" : "propose-edits"} lease for ${minted.subtreePath}.`;
         } catch (e) {
           state.errorMsg = e?.message || "Could not create lease.";
+          state.statusMsg = "";
+        } finally {
+          state.busy = false;
+          renderShare();
         }
-        renderShare();
       },
     });
 
-    if (state.errorMsg) paneShare.append(el("p", { class: "alert-err", role: "alert", text: state.errorMsg }));
+    const frag = document.createDocumentFragment();
+    if (state.errorMsg) frag.append(el("p", { class: "alert-err", role: "alert", text: state.errorMsg }));
+    if (state.statusMsg) frag.append(el("p", { class: "note-callout", role: "status", text: state.statusMsg }));
 
-    paneShare.append(
+    frag.append(
       el("div", { class: "panel-card" },
         el("strong", { class: "card-h", text: "Create a scoped folder lease" }),
         el("p", { class: "caption", text: "Grants timed cryptographic access to one folder and its subfolders only. Parent and sibling folders remain mathematically unreadable." }),
@@ -1372,7 +1963,7 @@ export async function mountFilesRoom(mount) {
           el("div", { class: "stack fs-field-col" }, el("span", { class: "label-sm", text: "Label (optional)" }), labelIn)
         ),
         dirChips,
-        el("div", { class: "fs-grid-2" },
+        el("div", { class: "fs-grid-2-lease" },
           el("div", { class: "stack fs-field-col" }, el("span", { class: "label-sm", text: "Access" }), accessSeg),
           el("div", { class: "stack fs-field-col" }, el("span", { class: "label-sm", text: "Duration" }), ttlSeg)
         ),
@@ -1413,8 +2004,138 @@ export async function mountFilesRoom(mount) {
           )
         )
       );
-      paneShare.append(leaseCard);
+      frag.append(leaseCard);
     }
+
+    // Lease revocation & folder key rotation card
+    const revCard = el("div", { class: "panel-card", id: "fs-revoke-panel" },
+      el("strong", { class: "card-h", text: "Revoke leases & rotate folder keys" }),
+      el("p", { class: "caption", text: "Revoking a lease blocks proposals from that lease and rotates the folder encryption keys so prior leases cannot read future edits. Files already copied while active cannot be un-copied." })
+    );
+
+    if (state.sessionLeases.length) {
+      for (const sl of state.sessionLeases) {
+        const isRevoked = revState.revokedLeaseIds.includes(sl.leaseId);
+        revCard.append(
+          el("div", { class: "fs-lease-item" },
+            el("div", { class: "row fs-between" },
+              el("span", { class: isRevoked ? "pill-burn" : "pill-code", text: `${sl.subtreePath} · ${sl.mode === "ro" ? "Read only" : "Propose edits"}${sl.label ? ` · ${sl.label}` : ""}` }),
+              isRevoked
+                ? el("span", { class: "pill-burn", text: "Revoked" })
+                : !state.store?.readOnly ? el("button", {
+                    type: "button",
+                    class: "btn-burn-soft",
+                    disabled: state.busy,
+                    "data-revoke-lease-id": sl.leaseId,
+                    text: "Revoke & rotate keys",
+                    onclick: async () => {
+                      if (state.busy) return;
+                      state.busy = true;
+                      state.errorMsg = "";
+                      renderShare();
+                      try {
+                        const r = await bfs.revokeLease(state.store, state.auth, {
+                          leaseId: sl.leaseId,
+                          subtreePath: sl.subtreePath,
+                          rotateKeys: true,
+                        });
+                        markMutated();
+                        state.statusMsg = `Revoked lease ${sl.leaseId.slice(0, 10)} and rotated keys for ${sl.subtreePath} (snapshot #${r.seq}).`;
+                      } catch (e) {
+                        state.errorMsg = e?.message || "Could not revoke lease.";
+                      } finally {
+                        state.busy = false;
+                        renderShare();
+                      }
+                    },
+                  }) : null
+            ),
+            el("span", { class: "caption mono", text: `ID ${sl.leaseId.slice(0, 16)} · expires ${shortDate(sl.expiresAt)}` })
+          )
+        );
+      }
+    }
+
+    if (!state.store?.readOnly) {
+      const revIn = el("input", {
+        type: "text",
+        id: "fs-revoke-input",
+        class: "input mono",
+        value: state.revokeInput,
+        placeholder: "Paste BNELEASE1.... token or 32-hex lease ID (optional)",
+      });
+      revIn.addEventListener("input", () => { state.revokeInput = revIn.value; });
+
+      const revokeBtn = el("button", {
+        type: "button",
+        id: "fs-revoke-btn",
+        class: "btn-outline btn-sm",
+        disabled: state.busy,
+        text: "Revoke pasted lease",
+        onclick: async () => {
+          if (state.busy) return;
+          const raw = revIn.value.trim();
+          if (!raw) {
+            state.errorMsg = "Paste a lease token (BNELEASE1....) or 32-hex lease ID first.";
+            renderShare();
+            return;
+          }
+          state.busy = true;
+          state.errorMsg = "";
+          renderShare();
+          try {
+            const opts = raw.startsWith("BNELEASE1.") ? { leaseToken: raw, rotateKeys: true } : { leaseId: raw, subtreePath: normalizedPreview, rotateKeys: true };
+            const r = await bfs.revokeLease(state.store, state.auth, opts);
+            state.revokeInput = "";
+            markMutated();
+            state.statusMsg = `Revoked lease ${r.revokedLeaseId.slice(0, 10)} and rotated folder keys (snapshot #${r.seq}).`;
+          } catch (e) {
+            state.errorMsg = e?.message || "Could not revoke lease.";
+          } finally {
+            state.busy = false;
+            renderShare();
+          }
+        },
+      });
+
+      const rotateBtn = el("button", {
+        type: "button",
+        id: "fs-rotate-keys-btn",
+        class: "btn-burn-soft",
+        disabled: state.busy,
+        text: `Rotate keys for ${normalizedPreview}`,
+        onclick: async () => {
+          if (state.busy) return;
+          state.busy = true;
+          state.errorMsg = "";
+          renderShare();
+          try {
+            const targetFolder = normalizeLeaseInputPath(folderIn.value);
+            const r = await bfs.rotateSubtreeKeys(state.store, state.auth, targetFolder);
+            markMutated();
+            state.statusMsg = `Rotated encryption keys and revoked prior leases for ${targetFolder} (snapshot #${r.seq}).`;
+          } catch (e) {
+            state.errorMsg = e?.message || "Could not rotate folder keys.";
+          } finally {
+            state.busy = false;
+            renderShare();
+          }
+        },
+      });
+
+      revCard.append(revIn, el("div", { class: "row" }, revokeBtn, rotateBtn));
+    }
+
+    const revSubEntries = Object.entries(revState.revokedSubtrees || {});
+    if (revState.revokedLeaseIds.length || revSubEntries.length) {
+      revCard.append(
+        el("span", {
+          class: "caption",
+          text: `Recorded in signed history: ${revState.revokedLeaseIds.length} revoked lease ID${revState.revokedLeaseIds.length === 1 ? "" : "s"}, ${revSubEntries.length} rotated folder${revSubEntries.length === 1 ? "" : "s"}.`,
+        })
+      );
+    }
+    frag.append(revCard);
 
     // Pending Edit Proposals section
     const propCard = el("div", { class: "panel-card" },
@@ -1423,19 +2144,21 @@ export async function mountFilesRoom(mount) {
         el("button", {
           type: "button",
           class: "quiet-btn",
+          disabled: state.busy,
           text: "Refresh",
           onclick: async () => {
-            state.proposals = await bfs.listProposals(state.store, state.auth, { includeTextDiffs: true });
+            if (state.busy) return;
+            state.errorMsg = "";
+            try {
+              state.proposals = await bfs.listProposals(state.store, state.auth, { includeTextDiffs: true });
+            } catch (e) {
+              state.errorMsg = e?.message || "Could not refresh proposals.";
+            }
             renderShare();
           },
         })
       )
     );
-
-    if (state.proposals === null) {
-      try { state.proposals = await bfs.listProposals(state.store, state.auth, { includeTextDiffs: true }); }
-      catch { state.proposals = []; }
-    }
 
     if (!state.proposals.length) {
       propCard.append(el("p", { class: "caption", text: "No pending edit proposals in proposals/. When an AI assistant or collaborator with a Propose edits lease stages changes, they appear here for your review and signature." }));
@@ -1449,11 +2172,23 @@ export async function mountFilesRoom(mount) {
               !state.store?.readOnly ? el("button", {
                 type: "button",
                 class: "btn-burn-soft",
+                disabled: state.busy,
                 text: "Discard",
                 onclick: async () => {
-                  await bfs.discardProposal(state.store, p.snapId);
-                  state.proposals = await bfs.listProposals(state.store, state.auth, { includeTextDiffs: true });
+                  if (state.busy) return;
+                  state.busy = true;
+                  state.errorMsg = "";
                   renderShare();
+                  try {
+                    await bfs.discardProposal(state.store, p.snapId);
+                    state.proposals = await bfs.listProposals(state.store, state.auth, { includeTextDiffs: true });
+                    state.statusMsg = `Discarded unverified proposal ${p.snapId.slice(0, 10)}.`;
+                  } catch (e) {
+                    state.errorMsg = e?.message || "Could not discard proposal.";
+                  } finally {
+                    state.busy = false;
+                    renderShare();
+                  }
                 },
               }) : null
             )
@@ -1461,9 +2196,11 @@ export async function mountFilesRoom(mount) {
           continue;
         }
         const changePills = [];
-        for (const a of p.diff.added) changePills.push(el("span", { class: "pill-verd mono", text: `+ ${a.path}` }));
-        for (const m of p.diff.modified) changePills.push(el("span", { class: "pill-code mono", text: `~ ${m.path}` }));
-        for (const d of p.diff.deleted) changePills.push(el("span", { class: "pill-burn mono", text: `- ${d.path}` }));
+        for (const a of p.diff.added || []) changePills.push(el("span", { class: "pill-verd mono", text: `+ ${a.path}` }));
+        for (const d of p.diff.addedDirs || []) changePills.push(el("span", { class: "pill-verd mono", text: `+ ${d}/` }));
+        for (const m of p.diff.modified || []) changePills.push(el("span", { class: "pill-code mono", text: `~ ${m.path}` }));
+        for (const d of p.diff.deleted || []) changePills.push(el("span", { class: "pill-burn mono", text: `- ${d.path}` }));
+        for (const d of p.diff.deletedDirs || []) changePills.push(el("span", { class: "pill-burn mono", text: `- ${d}/` }));
 
         const diffDetails = p.textDiffs?.length
           ? el("details", { class: "quiet-details" },
@@ -1477,29 +2214,49 @@ export async function mountFilesRoom(mount) {
             )
           : null;
 
+        const statusPills = [];
+        if (p.leaseRevoked) {
+          statusPills.push(el("span", { class: "pill-burn", text: `Revoked · ${p.subtreePath}` }));
+        } else if (p.leaseExpired) {
+          statusPills.push(el("span", { class: "pill-warn", text: `Expired · ${p.subtreePath}` }));
+        } else {
+          statusPills.push(el("span", { class: "pill-verd", text: `Verified · ${p.subtreePath}` }));
+        }
+
+        const blockedApprove = Boolean(p.leaseExpired || p.leaseRevoked || p.targetDeletedOnMain);
+
         propCard.append(
           el("div", { class: "file-item" },
             el("div", { class: "row fs-between" },
-              el("span", { class: "pill-verd", text: `Verified · ${p.subtreePath}` }),
+              el("div", { class: "row" }, ...statusPills),
               el("span", { class: "caption", text: `${p.leaseLabel || "Agent"} · ${shortDate(p.timestamp)}` })
             ),
             el("p", { class: "caption", text: p.authorNote || "Proposed subtree update" }),
-            el("div", { class: "endpoint-grid" }, ...changePills),
+            p.targetDeletedOnMain
+              ? el("p", { class: "caption", text: `Folder ${p.subtreePath} was deleted on main. Discard this proposal or recreate the folder first.` })
+              : null,
+            changePills.length ? el("div", { class: "endpoint-grid" }, ...changePills) : el("p", { class: "caption", text: "No file or folder differences from base snapshot." }),
             diffDetails,
             !state.store?.readOnly ? el("div", { class: "row" },
               el("button", {
                 type: "button",
                 class: "btn-primary btn-sm",
+                disabled: state.busy || blockedApprove,
                 text: "Approve & sign",
                 onclick: async () => {
+                  if (state.busy || blockedApprove) return;
+                  state.busy = true;
+                  state.errorMsg = "";
+                  renderShare();
                   try {
                     const r = await bfs.acceptProposal(state.store, state.auth, p.snapId);
-                    state.historyData = null;
+                    markMutated();
                     state.proposals = await bfs.listProposals(state.store, state.auth, { includeTextDiffs: true });
                     state.statusMsg = `Approved proposal and committed rotated-key snapshot #${r.seq}.`;
-                    renderShare();
                   } catch (e) {
                     state.errorMsg = e?.message || "Could not approve proposal.";
+                  } finally {
+                    state.busy = false;
                     renderShare();
                   }
                 },
@@ -1507,11 +2264,23 @@ export async function mountFilesRoom(mount) {
               el("button", {
                 type: "button",
                 class: "btn-burn-soft",
+                disabled: state.busy,
                 text: "Discard",
                 onclick: async () => {
-                  await bfs.discardProposal(state.store, p.snapId);
-                  state.proposals = await bfs.listProposals(state.store, state.auth, { includeTextDiffs: true });
+                  if (state.busy) return;
+                  state.busy = true;
+                  state.errorMsg = "";
                   renderShare();
+                  try {
+                    await bfs.discardProposal(state.store, p.snapId);
+                    state.proposals = await bfs.listProposals(state.store, state.auth, { includeTextDiffs: true });
+                    state.statusMsg = `Discarded proposal ${p.snapId.slice(0, 10)}.`;
+                  } catch (e) {
+                    state.errorMsg = e?.message || "Could not discard proposal.";
+                  } finally {
+                    state.busy = false;
+                    renderShare();
+                  }
                 },
               })
             ) : null
@@ -1519,7 +2288,10 @@ export async function mountFilesRoom(mount) {
         );
       }
     }
-    paneShare.append(propCard);
+    frag.append(propCard);
+
+    paneShare.textContent = "";
+    paneShare.append(frag);
   }
 
   // =========================================================================
@@ -1584,7 +2356,18 @@ export async function mountFilesRoom(mount) {
 
   return {
     setSub,
+    openArchiveFile: loadArchiveFileObject,
+    prefillRecoverySeed(seed) {
+      state.pendingCredText = String(seed || "").trim();
+      setSub("folders");
+    },
+    hasActiveSession() {
+      return Boolean(state.auth || state.pendingOpenStore || state.pendingArchiveBytes);
+    },
     dispose() {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("beforeunload", onBeforeUnload);
+      }
       resetSession();
     },
   };

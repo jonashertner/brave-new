@@ -348,6 +348,8 @@ async function buildEncryptedTreeFromFlat(store, mergedFiles, mergedDirs, vaultI
       if (!next) {
         next = treeMod.createEmptyDirNode();
         cur.children.set(seg, next);
+      } else if (next.kind !== "dir") {
+        throw new Error(`Tree merge invariant violated: expected directory at segment ${seg} in ${dirPath}`);
       }
       next.dirty = true;
       cur = next;
@@ -365,6 +367,10 @@ async function buildEncryptedTreeFromFlat(store, mergedFiles, mergedDirs, vaultI
     const parentPath = segs.length > 1 ? "/" + segs.slice(0, -1).join("/") : "/";
     const name = segs[segs.length - 1];
     const parent = ensureDir(parentPath);
+    const existing = parent.children.get(name);
+    if (existing && existing.kind === "dir") {
+      throw new Error(`Tree merge invariant violated: file ${fullPath} collides with directory`);
+    }
     parent.children.set(name, {
       name,
       kind: "file",
@@ -383,15 +389,24 @@ async function buildEncryptedTreeFromFlat(store, mergedFiles, mergedDirs, vaultI
   return treeMod.persistWritableTree(store, root, vaultId);
 }
 
+function collectAncestorDirs(vaultPath, outSet) {
+  const parts = String(vaultPath || "").split("/").filter(Boolean);
+  for (let i = 1; i < parts.length; i++) {
+    outSet.add("/" + parts.slice(0, i).join("/"));
+  }
+}
+
 /**
  * Performs a deterministic 3-way encrypted tree merge of (base, local, remote):
  *   - Non-conflicting additions/edits/deletions combine cleanly
  *   - Identical concurrent edits coalesce cleanly
  *   - Concurrent divergent edits to the same path preserve BOTH versions
  *   - Edit vs delete preserves the edited version (zero silent data loss)
+ *   - File-vs-directory and file-vs-empty-directory collisions preserve BOTH cleanly
  */
 export function computeThreeWayTreeMerge(baseFlat, localFlat, remoteFlat, { remoteDeviceId = "remote" } = {}) {
   const mergedFiles = new Map();
+  const fileOrigin = new Map(); // "local" | "remote" | "both"
   const mergedDirs = new Set();
   const conflicts = [];
 
@@ -413,17 +428,26 @@ export function computeThreeWayTreeMerge(baseFlat, localFlat, remoteFlat, { remo
     const r = remoteFlat.files.get(p) || null;
 
     if (sameFile(l, r)) {
-      if (l) mergedFiles.set(p, l);
+      if (l) {
+        mergedFiles.set(p, l);
+        fileOrigin.set(p, "both");
+      }
       continue;
     }
     if (sameFile(b, l)) {
       // Local unchanged; take remote change (add, edit, or delete)
-      if (r) mergedFiles.set(p, r);
+      if (r) {
+        mergedFiles.set(p, r);
+        fileOrigin.set(p, "remote");
+      }
       continue;
     }
     if (sameFile(b, r)) {
       // Remote unchanged; take local change (add, edit, or delete)
-      if (l) mergedFiles.set(p, l);
+      if (l) {
+        mergedFiles.set(p, l);
+        fileOrigin.set(p, "local");
+      }
       continue;
     }
 
@@ -431,12 +455,14 @@ export function computeThreeWayTreeMerge(baseFlat, localFlat, remoteFlat, { remo
     if (l && r) {
       // Both edited/added different content -> preserve BOTH!
       mergedFiles.set(p, l);
+      fileOrigin.set(p, "local");
       let conflictPath = buildConflictPath(p, remoteDeviceId, r.contentHash);
       let counter = 2;
       while (mergedFiles.has(conflictPath) || allPaths.has(conflictPath)) {
         conflictPath = buildConflictPath(p, `${remoteDeviceId}-${counter++}`, r.contentHash);
       }
       mergedFiles.set(conflictPath, { ...r, name: path.posix.basename(conflictPath) });
+      fileOrigin.set(conflictPath, "remote");
       conflicts.push({
         kind: "both-modified",
         path: p,
@@ -448,6 +474,7 @@ export function computeThreeWayTreeMerge(baseFlat, localFlat, remoteFlat, { remo
     } else if (l && !r) {
       // Local modified while remote deleted -> preserve local edit (zero silent data loss)
       mergedFiles.set(p, l);
+      fileOrigin.set(p, "local");
       conflicts.push({
         kind: "modify-delete",
         path: p,
@@ -457,6 +484,7 @@ export function computeThreeWayTreeMerge(baseFlat, localFlat, remoteFlat, { remo
     } else if (!l && r) {
       // Remote modified while local deleted -> preserve remote edit (zero silent data loss)
       mergedFiles.set(p, r);
+      fileOrigin.set(p, "remote");
       conflicts.push({
         kind: "delete-modify",
         path: p,
@@ -468,21 +496,76 @@ export function computeThreeWayTreeMerge(baseFlat, localFlat, remoteFlat, { remo
 
   // Merge empty/explicit directories deterministically
   const allDirs = new Set([...baseFlat.dirs, ...localFlat.dirs, ...remoteFlat.dirs]);
-  for (const d of allDirs) {
+  allDirs.delete("/");
+  for (const d of [...allDirs].sort()) {
     const inB = baseFlat.dirs.has(d);
     const inL = localFlat.dirs.has(d);
     const inR = remoteFlat.dirs.has(d);
     if (inL && inR) mergedDirs.add(d);
     else if (!inB && (inL || inR)) mergedDirs.add(d);
-    else if (inB && inL && !inR) {
-      for (const fp of mergedFiles.keys()) {
-        if (fp.startsWith(d + "/")) { mergedDirs.add(d); break; }
-      }
-    } else if (inB && !inL && inR) {
-      for (const fp of mergedFiles.keys()) {
-        if (fp.startsWith(d + "/")) { mergedDirs.add(d); break; }
+  }
+  // Keep any directory that still has surviving files or surviving subdirectories underneath it
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const d of allDirs) {
+      if (mergedDirs.has(d)) continue;
+      const inB = baseFlat.dirs.has(d);
+      const inL = localFlat.dirs.has(d);
+      const inR = remoteFlat.dirs.has(d);
+      if (inB && (inL !== inR)) {
+        const pref = d + "/";
+        let hasDesc = false;
+        for (const fp of mergedFiles.keys()) {
+          if (fp.startsWith(pref)) { hasDesc = true; break; }
+        }
+        if (!hasDesc) {
+          for (const md of mergedDirs) {
+            if (md.startsWith(pref)) { hasDesc = true; break; }
+          }
+        }
+        if (hasDesc) {
+          mergedDirs.add(d);
+          changed = true;
+        }
       }
     }
+  }
+
+  // Resolve file-vs-directory and file-vs-empty-directory collisions deterministically (zero crash, zero data loss)
+  const requiredDirs = new Set();
+  for (const d of mergedDirs) {
+    if (d !== "/") {
+      requiredDirs.add(d);
+      collectAncestorDirs(d, requiredDirs);
+    }
+  }
+  for (const fp of mergedFiles.keys()) {
+    collectAncestorDirs(fp, requiredDirs);
+  }
+
+  for (const p of [...mergedFiles.keys()].sort()) {
+    if (!requiredDirs.has(p)) continue;
+    const entry = mergedFiles.get(p);
+    const origin = fileOrigin.get(p) || "remote";
+    const tag = origin === "local" ? "local" : remoteDeviceId;
+    mergedFiles.delete(p);
+    fileOrigin.delete(p);
+    let conflictPath = buildConflictPath(p, tag, entry.contentHash);
+    let counter = 2;
+    while (mergedFiles.has(conflictPath) || allPaths.has(conflictPath) || requiredDirs.has(conflictPath)) {
+      conflictPath = buildConflictPath(p, `${tag}-${counter++}`, entry.contentHash);
+    }
+    mergedFiles.set(conflictPath, { ...entry, name: path.posix.basename(conflictPath) });
+    fileOrigin.set(conflictPath, origin);
+    collectAncestorDirs(conflictPath, requiredDirs);
+    conflicts.push({
+      kind: "file-dir-collision",
+      path: p,
+      keptDirPath: p,
+      preservedFilePath: conflictPath,
+      fileHash: entry.contentHash,
+    });
   }
 
   return { mergedFiles, mergedDirs, conflicts };
@@ -532,15 +615,38 @@ async function syncProposals(localStore, remoteStore, vaultKey, treeMod) {
   return { pulledProposals, pushedProposals };
 }
 
+function mergeRevocationState(metaA, metaB) {
+  const revokedLeaseIds = new Set();
+  const revokedSubtrees = {};
+  for (const m of [metaA, metaB]) {
+    if (!m || typeof m !== "object") continue;
+    if (Array.isArray(m.revokedLeaseIds)) {
+      for (const id of m.revokedLeaseIds) {
+        if (typeof id === "string" && /^[0-9a-f]{32}$/.test(id)) revokedLeaseIds.add(id);
+      }
+    }
+    if (m.revokedSubtrees && typeof m.revokedSubtrees === "object") {
+      for (const [k, v] of Object.entries(m.revokedSubtrees)) {
+        const ts = Number(v);
+        if (Number.isFinite(ts) && ts > (revokedSubtrees[k] || 0)) revokedSubtrees[k] = ts;
+      }
+    }
+  }
+  return {
+    revokedLeaseIds: [...revokedLeaseIds].sort(),
+    revokedSubtrees,
+  };
+}
+
 /**
  * Synchronizes localStore <-> remoteStore with mandatory signature verification,
- * rollback/replay resistance, and deterministic 3-way encrypted tree merging.
+ * rollback/replay resistance, CAS head updates, and deterministic 3-way encrypted tree merging.
  */
 export async function syncVault(
   localStore,
   remoteStore,
   vaultKey,
-  { deviceId = "local", sigMode = null, authorNote = "" } = {}
+  { deviceId = "local", sigMode = null, authorNote = "", _retry = 0 } = {}
 ) {
   const treeMod = await loadTreeMod();
   const localHead = await localStore.getHead("main");
@@ -579,7 +685,7 @@ export async function syncVault(
     const pull = await pullAndVerifyDag(remoteStore, localStore, remoteHead, vaultKey, treeMod, {
       allowProposalRoot: false,
     });
-    await localStore.putHead("main", remoteHead);
+    await localStore.putHead("main", remoteHead, { expectedPrevSnapId: null });
     const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod);
     return {
       status: "pulled",
@@ -593,12 +699,19 @@ export async function syncVault(
     };
   }
 
-  // Case 3: Remote is empty, local has commits -> push fast-forward
+  // Case 3: Remote is empty, local has commits -> push fast-forward with CAS
   if (localHead && !remoteHead) {
     const push = await pushDag(localStore, remoteStore, localHead, vaultKey, treeMod, {
       allowProposalRoot: false,
     });
-    await remoteStore.putHead("main", localHead);
+    try {
+      await remoteStore.putHead("main", localHead, { expectedPrevSnapId: null });
+    } catch (err) {
+      if (err?.code === "CAS_CONFLICT" && _retry < 3) {
+        return syncVault(localStore, remoteStore, vaultKey, { deviceId, sigMode, authorNote, _retry: _retry + 1 });
+      }
+      throw err;
+    }
     const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod);
     return {
       status: "pushed",
@@ -628,7 +741,7 @@ export async function syncVault(
     if (remoteRec.snap.seq <= localRec.snap.seq) {
       throw new Error(`Sync rollback detected: remote seq (${remoteRec.snap.seq}) <= local seq (${localRec.snap.seq})`);
     }
-    await localStore.putHead("main", remoteHead);
+    await localStore.putHead("main", remoteHead, { expectedPrevSnapId: localHead });
     const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod);
     return {
       status: "pulled",
@@ -642,12 +755,19 @@ export async function syncVault(
     };
   }
 
-  // Case 5: remoteHead is an ancestor of localHead -> NEVER regress local head! Push local ahead!
+  // Case 5: remoteHead is an ancestor of localHead -> NEVER regress local head! Push local ahead with CAS!
   if (localAnc.has(remoteHead)) {
     const push = await pushDag(localStore, remoteStore, localHead, vaultKey, treeMod, {
       allowProposalRoot: false,
     });
-    await remoteStore.putHead("main", localHead);
+    try {
+      await remoteStore.putHead("main", localHead, { expectedPrevSnapId: remoteHead });
+    } catch (err) {
+      if (err?.code === "CAS_CONFLICT" && _retry < 3) {
+        return syncVault(localStore, remoteStore, vaultKey, { deviceId, sigMode, authorNote, _retry: _retry + 1 });
+      }
+      throw err;
+    }
     const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod);
     return {
       status: "pushed",
@@ -695,6 +815,7 @@ export async function syncVault(
       ? `Merge ${localHead.slice(0, 8)} + ${remoteHead.slice(0, 8)} (${conflicts.length} conflict(s) preserved)`
       : `Merge ${localHead.slice(0, 8)} + ${remoteHead.slice(0, 8)}`);
 
+  const rev = mergeRevocationState(localRec.meta, remoteRec.meta);
   const mergeSnap = await treeMod.createCommitSnapshot(localStore, vaultKey, {
     rootObjId: persisted.objId,
     rootDirWriteKey: persisted.dirWriteKeyHex,
@@ -703,13 +824,22 @@ export async function syncVault(
     deviceId,
     authorNote: note,
     sigMode,
+    revokedLeaseIds: rev.revokedLeaseIds,
+    revokedSubtrees: rev.revokedSubtrees,
   });
 
-  await localStore.putHead("main", mergeSnap.snapId);
+  await localStore.putHead("main", mergeSnap.snapId, { expectedPrevSnapId: localHead });
   const push = await pushDag(localStore, remoteStore, mergeSnap.snapId, vaultKey, treeMod, {
     allowProposalRoot: false,
   });
-  await remoteStore.putHead("main", mergeSnap.snapId);
+  try {
+    await remoteStore.putHead("main", mergeSnap.snapId, { expectedPrevSnapId: remoteHead });
+  } catch (err) {
+    if (err?.code === "CAS_CONFLICT" && _retry < 3) {
+      return syncVault(localStore, remoteStore, vaultKey, { deviceId, sigMode, authorNote, _retry: _retry + 1 });
+    }
+    throw err;
+  }
   const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod);
 
   return {

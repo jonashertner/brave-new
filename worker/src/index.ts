@@ -87,7 +87,7 @@ const INFRA_DOCS: Record<string, { asset: string; contentType: string }> = {
 };
 
 const HSTS = "max-age=31536000; includeSubDomains; preload";
-const PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=(), interest-cohort=()";
+const PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()";
 const NO_INDEX_HEADER: Record<string, string> = { "X-Robots-Tag": "noindex, nofollow, noarchive" };
 const ROOT_VARY_HEADER: Record<string, string> = { Vary: "Accept, User-Agent" };
 const STATIC_MEDIA_CACHE = "public, max-age=86400, stale-while-revalidate=604800";

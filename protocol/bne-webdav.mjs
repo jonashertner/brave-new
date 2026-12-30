@@ -253,10 +253,10 @@ function sanitizeHttpErrorMessage(err) {
 function classifyErrorStatus(err) {
   if (typeof err?.httpStatus === "number") return err.httpStatus;
   const msg = String(err?.message || "");
-  if (/Access denied|outside leased subtree|expired|read-only/i.test(msg)) return 403;
+  if (/Access denied|outside leased subtree|expired|read-only|Cannot move(?:\/copy)?(?: vault)? root|Cannot remove(?: vault)? root/i.test(msg)) return 403;
   if (/Invalid vault path|traversal|Malformed|Forbidden|Windows drive|double slash|control char/i.test(msg)) return 400;
   if (/Not found|Path not found|Source not found/i.test(msg)) return 404;
-  if (/already exists|Cannot overwrite directory|not a directory|into itself/i.test(msg)) return 409;
+  if (/already exists|Cannot overwrite (?:directory|folder|file)|not a directory|not a folder|not empty|into itself/i.test(msg)) return 409;
   return 500;
 }
 
@@ -586,6 +586,11 @@ export async function startWebDavMount({
           rawDestPath = destHeader;
         }
         const destMountPath = parseAndValidateRawPath(rawDestPath);
+        if (mountPath === "/" || destMountPath === "/") {
+          res.writeHead(403, { ...baseHeaders, "Content-Type": "text/plain" });
+          res.end(`Cannot ${method} vault root /\n`);
+          return;
+        }
         const destVaultPath = mapMountPathToVaultPath(destMountPath);
         const overwrite = String(req.headers.overwrite || "T").toUpperCase() !== "F";
         const op = method === "MOVE" ? "mv" : "cp";
@@ -593,9 +598,10 @@ export async function startWebDavMount({
         const destExisted = await runWrite(async () => {
           const srcStat = await treeMod.statPath(store, authCtx, vaultPath);
           if (!srcStat) throw httpError(404, "Source not found");
-          const ex = Boolean(await treeMod.statPath(store, authCtx, destVaultPath));
+          const dstStat = await treeMod.statPath(store, authCtx, destVaultPath);
+          const ex = Boolean(dstStat);
           if (ex && !overwrite) throw httpError(412, "Precondition Failed: destination exists");
-          await applyWrite([{ op, from: vaultPath, to: destVaultPath }], `WebDAV ${method} ${mountPath} -> ${destMountPath}`);
+          await applyWrite([{ op, from: vaultPath, to: destVaultPath, overwrite }], `WebDAV ${method} ${mountPath} -> ${destMountPath}`);
           return ex;
         });
         res.writeHead(destExisted ? 204 : 201, { ...baseHeaders, "Content-Length": "0" });

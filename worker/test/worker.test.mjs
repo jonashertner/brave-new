@@ -180,7 +180,7 @@ function assertStrictHeaders(res, expectNoStore = false) {
   assert.equal(res.headers.get("strict-transport-security"), "max-age=31536000; includeSubDomains; preload");
   assert.equal(res.headers.get("x-content-type-options"), "nosniff");
   assert.equal(res.headers.get("referrer-policy"), "no-referrer");
-  assert.equal(res.headers.get("permissions-policy"), "camera=(), microphone=(), geolocation=(), interest-cohort=()");
+  assert.equal(res.headers.get("permissions-policy"), "camera=(), microphone=(), geolocation=()");
   if (expectNoStore) assert.equal(res.headers.get("cache-control"), "no-store");
 }
 
@@ -238,7 +238,7 @@ test("Discovery endpoints: /llms.txt, /SKILL.md, /api/openapi.json, /.well-known
   const agentCard = await agentRes.json();
   assert.equal(agentCard.schema, "https://a2a-protocol.org/rel/agent-card");
   assert.equal(agentCard.name, "brave.new");
-  assert.equal(agentCard.version, "1.0.0");
+  assert.equal(agentCard.version, "2.0.1");
   assert.equal(agentCard.zeroKnowledge, true);
   assert.equal(agentCard.endpoints.mcpRemote, "https://brave.new/mcp");
   assert.equal(agentCard.cliExitCodes["3"], "not_found_or_burned");

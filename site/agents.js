@@ -241,7 +241,7 @@ export async function verifyDnssecOutOfBand(liveReleaseHash = null, fetchImpl = 
       state: "unpublished",
       ok: true,
       ms,
-      message: `Both DoH resolvers answered cleanly, but no v=bne1 TXT record is published at ${host} yet. Expected record for this live build: v=bne1; release=1.0.0; sha256=${liveReleaseHash || "<run file verify first>"}; repo=jonashertner/brave-new`,
+      message: `Both DoH resolvers answered cleanly, but no v=bne1 TXT record is published at ${host} yet. Expected record for this live build: v=bne1; release=2.0.1; sha256=${liveReleaseHash || "<run file verify first>"}; repo=jonashertner/brave-new`,
       resolvers: okRes,
     };
   }

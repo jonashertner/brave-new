@@ -3,7 +3,7 @@
   Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
-  Permissions-Policy: camera=(), microphone=(), geolocation=(), interest-cohort=()
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
 
 /
   Link: </styles.css>; rel=preload; as=style, </art-seeds.avif>; rel=preload; as=image, </api/openapi.json>; rel="service-desc", </llms.txt>; rel="describedby", </.well-known/agent.json>; rel="https://a2a-protocol.org/rel/agent-card"

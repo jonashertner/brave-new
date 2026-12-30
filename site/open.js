@@ -776,8 +776,8 @@ function showGone(mount, message, onNewDrop, onOpenAnother = null) {
   );
 }
 
-export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, initialFile = null, onNewDrop, onOpenAnother = null, setCleanup, onClear }) {
-  const reopenHub = onOpenAnother || (() => { onClear?.(); mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, onNewDrop, onOpenAnother, setCleanup, onClear }); });
+export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, openFiles = null, initialFile = null, onNewDrop, onOpenAnother = null, setCleanup, onClear }) {
+  const reopenHub = onOpenAnother || (() => { onClear?.(); mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, openFiles, onNewDrop, onOpenAnother, setCleanup, onClear }); });
   mount.className = "paper-card pad-card";
   mount.textContent = "";
 
@@ -831,9 +831,9 @@ export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, ini
   openBtn.addEventListener("click", goLink);
   urlInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); goLink(); } });
 
-  // Inline offline file opener (.html, .bne2, or .pivault)
-  let loadedMode = null, loadedHtml = "", loadedBne2 = null, loadedPivault = null, loadedSec = null;
-  const fileIn = el("input", { type: "file", accept: ".html,.bne2,.pivault,text/html,application/octet-stream", "aria-label": "Choose a saved offline file", tabindex: "-1", class: "sr-only" });
+  // Inline offline file opener (.html, .bne2, .pivault, or .bravefs handoff)
+  let loadedMode = null, loadedHtml = "", loadedBne2 = null, loadedPivault = null, loadedSec = null, loadedFileObj = null;
+  const fileIn = el("input", { type: "file", accept: ".html,.bne2,.pivault,.bravefs,text/html,application/octet-stream", "aria-label": "Choose a saved offline file", tabindex: "-1", class: "sr-only" });
   const fileBtn = el("button", { type: "button", class: "btn-outline btn-sm", text: "Choose a saved file" });
   const fileLbl = el("span", { class: "caption", role: "status", text: "Or drop a file here" });
   fileBtn.addEventListener("click", () => fileIn.click());
@@ -855,6 +855,16 @@ export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, ini
   async function loadLocalFile(f) {
     if (!f) return;
     fileErr.hidden = true;
+    loadedFileObj = f;
+    if (/\.bravefs$/i.test(f.name || "")) {
+      if (openFiles) {
+        await openFiles({ archiveFile: f });
+        return;
+      }
+      fileErr.textContent = "This is a Private File System archive (.bravefs). Open it in the Files tab under Open .bravefs file.";
+      fileErr.hidden = false;
+      return;
+    }
     const raw = new Uint8Array(await f.arrayBuffer());
     fileLbl.textContent = `${f.name} (${formatBytes(raw.byteLength)})`;
     const isHtml = /\.html?$/i.test(f.name) || f.type === "text/html";
@@ -910,6 +920,14 @@ export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, ini
             try { plain = await openSymmetric(ct, { keyBytes: kb }); } finally { kb.fill(0); }
           }
         } finally { ct.fill(0); }
+        if (plain.byteLength >= 8 && DEC.decode(plain.subarray(0, 8)) === "BRAVEFS1") {
+          plain.fill(0);
+          if (openFiles && loadedFileObj) {
+            await openFiles({ archiveFile: loadedFileObj });
+            return;
+          }
+          throw new Error("This file is a Private File System (.bravefs) archive. Open it in the Files tab under Open .bravefs file.");
+        }
         envelope = unpackEnvelope(plain);
         plain.fill(0);
         htmlSecIn.value = "";
@@ -967,6 +985,7 @@ export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, ini
   const kind = el("select", {class:"input", "aria-label":"Recover as"},
     el("option", {value:"key", text:"Unlock code or link key"}),
     el("option", {value:"passkey", text:"Link key with a separate password"}),
+    el("option", {value:"bravefs", text:"Private file system recovery seed (BRAVEFS-SEED-V1)"}),
     el("option", {value:"text", text:"Password or text"}));
   const shamirText = el("textarea", { "aria-label":"Split pieces", class: "input mono", rows: "4", placeholder: "Paste your split key pieces here (one per line)" });
   const shamirErr = el("p", { class: "alert-err", role: "alert", hidden: true });
@@ -978,23 +997,49 @@ export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, ini
       const sh = await import("./shamir.js");
       const res = await sh.combineShares(shamirText.value);
       const sec = res.secret;
+      const isBraveFs = kind.value === "bravefs";
       const isKey32 = kind.value !== "text";
-      let fragVal, codeVal;
+      let fragVal = "", codeVal = "", seedVal = "";
       try {
         if (isKey32 && sec.length !== 32) throw new Error("For a password or text, choose that option and try again.");
-        fragVal = isKey32 ? (kind.value === "passkey" ? "#p." : "#k.") + base64UrlEncode(sec)
-          : new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(sec);
-        codeVal = isKey32 ? encodeUnlockCode(sec) : fragVal;
+        if (isBraveFs) {
+          const bfsMod = await import("./bravefs-browser.js");
+          seedVal = await bfsMod.formatVaultPaperSeed(sec);
+        } else if (isKey32) {
+          fragVal = (kind.value === "passkey" ? "#p." : "#k.") + base64UrlEncode(sec);
+          codeVal = encodeUnlockCode(sec);
+        } else {
+          fragVal = new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(sec);
+          codeVal = fragVal;
+        }
       } finally { sec.fill(0); }
       shamirOut.textContent = "";
-      shamirOut.append(
-        el("span", { class: "proof-title is-jade", text: res.mode === "otp" ? "Reassembled from pure 2-of-2 split pieces" : `Reassembled from ${res.usedShares} (${res.threshold} of ${res.total}) pieces` }),
-        el("div", { class: "fp-box", text: isKey32 ? `Link key: ${fragVal}\nUnlock code: ${codeVal}` : fragVal }),
-        el("div", { class: "row" },
-          el("button", { type: "button", class: "btn-primary btn-sm", text: isKey32 ? "Copy link key" : "Copy secret", onclick: () => copyText(fragVal) }),
-          isKey32 ? el("button", { type: "button", class: "btn-outline btn-sm", text: "Copy unlock code", onclick: () => copyText(codeVal) }) : null
-        )
-      );
+      if (isBraveFs) {
+        const copySeedBtn = el("button", { type: "button", class: "btn-primary btn-sm", text: "Copy recovery seed" });
+        copySeedBtn.addEventListener("click", async () => {
+          if (await copyText(seedVal)) {
+            copySeedBtn.textContent = "Copied";
+            setTimeout(() => { copySeedBtn.textContent = "Copy recovery seed"; }, 1400);
+          }
+        });
+        shamirOut.append(
+          el("span", { class: "proof-title is-jade", text: res.mode === "otp" ? "Reassembled from pure 2-of-2 split pieces" : `Reassembled from ${res.usedShares} (${res.threshold} of ${res.total}) pieces` }),
+          el("div", { class: "fp-box", text: seedVal }),
+          el("div", { class: "row" },
+            copySeedBtn,
+            openFiles ? el("button", { type: "button", class: "btn-outline btn-sm", text: "Open in Files", onclick: () => openFiles({ recoveredSeed: seedVal }) }) : null
+          )
+        );
+      } else {
+        shamirOut.append(
+          el("span", { class: "proof-title is-jade", text: res.mode === "otp" ? "Reassembled from pure 2-of-2 split pieces" : `Reassembled from ${res.usedShares} (${res.threshold} of ${res.total}) pieces` }),
+          el("div", { class: "fp-box", text: isKey32 ? `Link key: ${fragVal}\nUnlock code: ${codeVal}` : fragVal }),
+          el("div", { class: "row" },
+            el("button", { type: "button", class: "btn-primary btn-sm", text: isKey32 ? "Copy link key" : "Copy secret", onclick: () => copyText(fragVal) }),
+            isKey32 ? el("button", { type: "button", class: "btn-outline btn-sm", text: "Copy unlock code", onclick: () => copyText(codeVal) }) : null
+          )
+        );
+      }
       shamirOut.hidden = false;
     } catch (e) {
       shamirErr.textContent = e.message || "Could not reassemble those pieces.";

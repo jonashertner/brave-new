@@ -779,7 +779,7 @@ export function renderFileChips($, st, { isLocked, onChange }) {
 }
 
 export async function loadRoomView(kind, ctx) {
-  const { $, st, id, file, focusOpen, focusSend, isStale, setView, goHome, dropOpen, dropRecv, clearOpen, toSend, reopenHub, openReceive, openP2p, openVerify, openHub } = ctx;
+  const { $, st, id, file, archiveFile, recoveredSeed, focusOpen, focusSend, isStale, setView, goHome, dropOpen, dropRecv, clearOpen, toSend, reopenHub, openReceive, openP2p, openVerify, openHub, openFiles } = ctx;
   const fail = (mountId, e) => { const el = $(mountId); if (el) el.textContent = `Load failed: ${e.message}`; };
   if (kind === "drop" || kind === "p2p") {
     setView("open");
@@ -808,7 +808,7 @@ export async function loadRoomView(kind, ctx) {
     dropOpen();
     try {
       await (await import("./open.js")).mountOpenHub($("open-mount"), {
-        openReceive, openP2p, initialFile: file, onNewDrop: toSend, onOpenAnother: reopenHub,
+        openReceive, openP2p, openFiles, initialFile: file, onNewDrop: toSend, onOpenAnother: reopenHub,
         setCleanup: (c, oid = "local") => { st.openCleanup = c; st.openId = c ? oid : null; },
         onClear: clearOpen,
       });
@@ -839,13 +839,19 @@ export async function loadRoomView(kind, ctx) {
   if (kind === "files") {
     setView("files");
     goHome();
-    if (!st.filesCtrl) {
+    if (!st.filesCtrl && !st.filesLoading) {
+      st.filesLoading = true;
       try {
         const m = await import("./files.js");
         const c = await m.mountFilesRoom($("files-mount"));
         if (!isStale()) st.filesCtrl = c;
         else c?.dispose?.();
       } catch (e) { fail("files-mount", e); }
+      finally { st.filesLoading = false; }
+    }
+    if (st.filesCtrl) {
+      if (archiveFile) await st.filesCtrl.openArchiveFile?.(archiveFile);
+      if (recoveredSeed) st.filesCtrl.prefillRecoverySeed?.(recoveredSeed);
     }
     return;
   }
