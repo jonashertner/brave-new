@@ -4,13 +4,13 @@
   "files": {
     "/index.html": {
       "bytes": 13881,
-      "sha256": "a826eb1df0e5b42e395e34250fb310c8fdaa075d8de2a1e61d8a2204ee879d75",
-      "sri": "sha256-qCbrHfDltC45XjQlD7MQyP2qB12N4qHmHYoiBO6HnXU="
+      "sha256": "a2d047e44fc00e8a46d6805ec5f653410f09b3f1556cdc5f70f5cb47589dc330",
+      "sri": "sha256-otBH5E/ADopG1oBexfZTQQ8Js/FVbNxfcPXLR1idwzA="
     },
     "/styles.css": {
-      "bytes": 14011,
-      "sha256": "2bc154c0a9c2cbea281bc58fcf584c297d2453ca2d044f7e799ed0088d4e948f",
-      "sri": "sha256-K8FUwKnCy+ooG8WPz1hMKX0kU8otBE9+eZ7QCI1OlI8="
+      "bytes": 13894,
+      "sha256": "d25b746a26887d0df3f141407c73006cf1d52d7ed5e4238908cee00d589940b0",
+      "sri": "sha256-0lt0aiaIfQ3z8UFAfHMAbPHVLX7V5COJCM7gDViZQLA="
     },
     "/views.css": {
       "bytes": 38395,
@@ -18,9 +18,9 @@
       "sri": "sha256-lf7InSu+gTf8WLh0mK4hi1WNQvab3SCrCby1zbja0ho="
     },
     "/app.js": {
-      "bytes": 17973,
-      "sha256": "c48be868ff8a22f32faf6dbbe5a121223f8743b105ceeddc6a1e4305322fd376",
-      "sri": "sha256-xIvoaP+KIvMvr2275aEhIj+HQ7EFzu3cah5DBTIv03Y="
+      "bytes": 17734,
+      "sha256": "234f88426e7dee1afcdbd15990e6c32fc7edbdec98e08036e7c972183a3776e7",
+      "sri": "sha256-I0+IQm597hr829FZkObDL8ftveyY4IA258lyGDo3duc="
     },
     "/guide.js": {
       "bytes": 21474,
@@ -148,14 +148,14 @@
       "sri": "sha256-h/CaiVwk4OJRiG4+Iuwo0fh6KTill8wCa44Y3Ov40N4="
     },
     "/brave-new-local.html": {
-      "bytes": 621412,
-      "sha256": "a3b09982a12a5e2a78ca79ed6dd8a9364f9e6a405415e00544952321fe0265e2",
-      "sri": "sha256-o7CZgqEqXip4ynntbdipNk+eakBUFeAFRJUjIf4CZeI="
+      "bytes": 621295,
+      "sha256": "2c7460afe8c7d536af77c980d6006930e7360e64037d626cc089d0af4098004b",
+      "sri": "sha256-LHRgr+jH1Tavd8mA1gBpMOc2DmQDfWJswInQr0CYAEs="
     },
     "/brave-cli.mjs": {
-      "bytes": 4102131,
-      "sha256": "206dd4e3cbd209042e57090500145a14d8c1662f69a5f31793f49a2f8ad8be02",
-      "sri": "sha256-IG3U48vSCQQuVwkFABRaFNjBZi9ppfMXk/SaL4rYvgI="
+      "bytes": 4101503,
+      "sha256": "89b718e5d0be12030583fc5cfa047ccd46333c8bfb46373d222859f5afa64510",
+      "sri": "sha256-ibcY5dC+EgMFg/xc+gR8zUYzPIv7Rjc9IihZ9a+mRRA="
     },
     "/favicon.svg": {
       "bytes": 362,

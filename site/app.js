@@ -1,9 +1,8 @@
-// brave.new v2.0.1 Swiss Optical Instrument Controller
 const ENC=new TextEncoder(),MAX=50*1024*1024,MD=["burn","1h","24h","7d","offline"],RMS=["send","open","receive","files","verify","method"];
 const fmt=n=>n<1024?`${n} B`:n<1048576?`${(n/1024).toFixed(1)} KB`:n<1073741824?`${(n/1048576).toFixed(2)} MB`:`${(n/1073741824).toFixed(2)} GB`;
 const fsz=f=>typeof f.size==="number"?f.size:f.bytes instanceof Uint8Array?f.bytes.byteLength:0;
 function init(){
-const D=document,R=D.documentElement,$=i=>D.getElementById(i),on=(i,e,f)=>$(i)?.addEventListener(e,f),won=(e,f)=>addEventListener(e,f),sa=(e,k,v)=>e?.setAttribute("aria-"+k,""+v);
+const D=document,R=D.documentElement,$=i=>D.getElementById(i),ev=(e,k,f)=>e?.addEventListener(k,f),on=(i,e,f)=>ev($(i),e,f),won=(e,f)=>addEventListener(e,f),sa=(e,k,v)=>e?.setAttribute("aria-"+k,""+v),tg=(e,c,v)=>e?.classList.toggle(c,v);
 const tx=(i,v)=>{const e=$(i);if(e)e.textContent=v;},hd=(i,v)=>{const e=$(i);if(e)e.hidden=v;};
 const flow=()=>import("./seal-flow.js"),ag=()=>import("./agents.js"),auth=()=>import("./safety-auth.js");
 const noteEl=$("note-input"),burnTr=$("burn-trigger"),burnMu=$("burn-menu"),pi=$("pass-input"),pt=$("pass-toggle"),pr=$("pass-reveal"),ss=$("sealed-state"),cs=$("composer-state"),ptg=$("p2p-toggle"),sg=$("sign-toggle"),si=$("sign-info"),BL={burn:"Burns after 1 open","1h":"1 hour","24h":"24 hours","7d":"7 days",offline:"Offline file"};
@@ -23,27 +22,27 @@ const setSealed=f=>{st.sealed=Boolean(f);st.sealed?R.dataset.sealed="true":delet
 st.setSealed=f=>setSealed(f&&st.room==="send");
 try{setTheme(sessionStorage.getItem("brave-theme")==="dark"?"dark":"light");}catch{setTheme("light");}
 on("theme-toggle","click",()=>{const n=st.theme==="dark"?"light":"dark";setTheme(n);try{sessionStorage.setItem("brave-theme",n);}catch{}});
-const sw=navigator.serviceWorker;if(sw){const hc=Boolean(sw.controller);let rl=0;sw.addEventListener("controllerchange",()=>{if(hc&&!rl&&!loading&&onPad()&&!noteEl.value&&!st.files.length&&!pi.value&&!st.signEnabled&&!busy&&!st.openCleanup&&!st.openId&&!st.recvCtrl&&!st.filesCtrl){rl=1;location.reload();}});sw.register("/sw.js").then(r=>r?.update?.().catch(()=>{})).catch(()=>{});sw.ready?.then(()=>{st.pwaReady=true;}).catch(()=>{});}
+const sw=navigator.serviceWorker;if(sw){const hc=Boolean(sw.controller);let rl=0;ev(sw,"controllerchange",()=>{if(hc&&!rl&&!loading&&onPad()&&!noteEl.value&&!st.files.length&&!pi.value&&!st.signEnabled&&!busy&&!st.openCleanup&&!st.openId&&!st.recvCtrl&&!st.filesCtrl){rl=1;location.reload();}});sw.register("/sw.js").then(r=>r?.update?.().catch(()=>{})).catch(()=>{});sw.ready?.then(()=>{st.pwaReady=true;}).catch(()=>{});}
 won("beforeinstallprompt",e=>{e.preventDefault();st.pwa=e;});won("appinstalled",()=>{st.pwa=null;});
 const syncOn=()=>{if(navigator.onLine===false&&st.mode!=="offline"&&ss.hidden)setMode("offline");};
 won("offline",syncOn);won("online",syncOn);
-const setView=v=>{loadV();st.room=v;R.dataset.room=v;setSealed(v==="send"&&!ss.hidden);for(const k of RMS)hd(`view-${k}`,k!==v);for(const b of D.querySelectorAll("[role='tab'][data-room-tab]")){const a=b.dataset.roomTab===v;b.classList.toggle("is-on",a);sa(b,"selected",a);}syncMeta();};
+const setView=v=>{loadV();st.room=v;R.dataset.room=v;setSealed(v==="send"&&!ss.hidden);for(const k of RMS)hd(`view-${k}`,k!==v);for(const b of D.querySelectorAll("[role='tab'][data-room-tab]")){const a=b.dataset.roomTab===v;tg(b,"is-on",a);sa(b,"selected",a);}syncMeta();};
 const smn=()=>D.querySelector(".stage-main"),closeMenu=()=>{if(burnMu&&!burnMu.hidden){burnMu.hidden=true;burnMu.classList.remove("is-up");smn()?.classList?.remove("has-open-menu");sa(burnTr,"expanded",false);}};
 const menuOpts=()=>[...(burnMu?.querySelectorAll(".burn-opt")||[])];
-const openMenu=idx=>{if(!burnMu)return;burnMu.hidden=false;smn()?.classList?.add("has-open-menu");sa(burnTr,"expanded",true);const r=burnTr?.getBoundingClientRect?.();if(r&&typeof innerHeight==="number"){const b=innerHeight-(innerWidth<=640?96:48)-r.bottom;burnMu.classList.toggle("is-up",b<(burnMu.offsetHeight||152)&&r.top>b);}const os=menuOpts();os[typeof idx==="number"?idx:Math.max(0,os.findIndex(o=>o.classList.contains("is-on")))]?.focus();};
-const setMode=m=>{if(!MD.includes(m))return;st.mode=m;tx("burn-label",BL[m]||BL.burn);if(burnTr)burnTr.dataset.braveMode=m;for(const o of menuOpts()){const a=o.dataset.mode===m;o.classList.toggle("is-on",a);sa(o,"selected",a);}checkCap();};
+const openMenu=idx=>{if(!burnMu)return;burnMu.hidden=false;smn()?.classList?.add("has-open-menu");sa(burnTr,"expanded",true);const r=burnTr?.getBoundingClientRect?.();if(r&&typeof innerHeight==="number"){const b=innerHeight-(innerWidth<=640?96:48)-r.bottom;tg(burnMu,"is-up",b<(burnMu.offsetHeight||152)&&r.top>b);}const os=menuOpts();os[typeof idx==="number"?idx:Math.max(0,os.findIndex(o=>o.classList.contains("is-on")))]?.focus();};
+const setMode=m=>{if(!MD.includes(m))return;st.mode=m;tx("burn-label",BL[m]||BL.burn);if(burnTr)burnTr.dataset.braveMode=m;for(const o of menuOpts()){const a=o.dataset.mode===m;tg(o,"is-on",a);sa(o,"selected",a);}checkCap();};
 on("burn-trigger","click",e=>{e.stopPropagation();burnMu.hidden?openMenu():closeMenu();});
 on("burn-trigger","keydown",e=>{if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();openMenu(e.key==="ArrowUp"?menuOpts().length-1:undefined);}});
 on("burn-menu","click",e=>{const o=e.target.closest(".burn-opt");if(o?.dataset.mode){setMode(o.dataset.mode);closeMenu();burnTr?.focus();}});
 on("burn-menu","keydown",e=>{const os=menuOpts(),i=os.indexOf(D.activeElement),k=e.key;if(k==="Escape"){e.preventDefault();closeMenu();burnTr?.focus();}else if(k==="ArrowDown"||k==="ArrowUp"||k==="Home"||k==="End"){e.preventDefault();os[k==="Home"?0:k==="End"?os.length-1:(i+(k==="ArrowDown"?1:-1)+os.length)%os.length]?.focus();}});
-D.addEventListener("click",e=>{if(burnMu&&!burnMu.hidden&&!e.target.closest(".burn-select-wrap"))closeMenu();});
-const syncAdv=()=>{const p=isP2p();if(ptg)ptg.disabled=st.signEnabled;if(sg)sg.disabled=p&&!st.signEnabled;$("adv-toggle")?.classList.toggle("has-value",st.signEnabled||st.p2p);};
+ev(D,"click",e=>{if(burnMu&&!burnMu.hidden&&!e.target.closest(".burn-select-wrap"))closeMenu();});
+const syncAdv=()=>{const p=isP2p();if(ptg)ptg.disabled=st.signEnabled;if(sg)sg.disabled=p&&!st.signEnabled;tg($("adv-toggle"),"has-value",st.signEnabled||st.p2p);};
 function upEnt(){const p=pi.value,mx=st.kdfProfile===2,b="Slows down automated password guessing.";if(!p){tx("pass-entropy",mx?b+" Best on desktop.":b);return;}auth().then(m=>tx("pass-entropy",`${m.estimatePassphraseEntropy(p).label} password · ${mx?"Maximum (best on desktop)":"Standard"}`)).catch(()=>{});}
-const setKdf=p=>{st.kdfProfile=p===2?2:1;for(const[i,v]of[["kdf-64",1],["kdf-256",2]]){$(i)?.classList.toggle("is-on",st.kdfProfile===v);sa($(i),"checked",st.kdfProfile===v);}upEnt();};
+const setKdf=p=>{st.kdfProfile=p===2?2:1;for(const[i,v]of[["kdf-64",1],["kdf-256",2]]){tg($(i),"is-on",st.kdfProfile===v);sa($(i),"checked",st.kdfProfile===v);}upEnt();};
 on("kdf-64","click",()=>setKdf(1));on("kdf-256","click",()=>setKdf(2));
 on("pass-gen","click",()=>flow().then(m=>m.generatePassInput($,()=>{checkCap();upEnt();})));
 const ensureSigner=(r=false)=>withLoad(async()=>{const g=gen;await(await flow()).prepareSenderKey(st,$,{rotate:r,isStale:()=>g!==gen});});
-on("adv-toggle","click",()=>{const o=$("adv-row").hidden;hd("adv-row",!o);$("adv-toggle").classList.toggle("is-on",o);sa($("adv-toggle"),"expanded",o);});
+on("adv-toggle","click",()=>{const o=$("adv-row").hidden;hd("adv-row",!o);tg($("adv-toggle"),"is-on",o);sa($("adv-toggle"),"expanded",o);});
 on("sign-toggle","change",async e=>{st.signEnabled=e.target.checked;if(st.signEnabled){st.p2p=false;if(ptg)ptg.checked=false;}checkCap();if(st.signEnabled){try{await ensureSigner(false);}catch(ex){e.target.checked=st.signEnabled=false;checkCap();err(ex.message);}}else si.hidden=true;});
 on("p2p-toggle","change",e=>{st.p2p=e.target.checked;if(st.p2p){st.signEnabled=false;if(sg)sg.checked=false;si.hidden=true;}checkCap();});
 on("sign-rotate","click",()=>ensureSigner(true).catch(ex=>err(ex.message)));
@@ -79,7 +78,7 @@ const ldR=(k,x={})=>{setView(k==="drop"||k==="p2p"?"open":k);const g=gen;return 
 const goRoom=r=>{if(r==="send"){goHome();setView("send");if(!st.sealed&&fine())noteEl.focus();}else if(r===st.room&&location.pathname==="/")return;else ldR(r);};
 on("brand-link","click",e=>{e.preventDefault();goRoom("send");});
 on("send-to-addr-btn","click",()=>ldR("receive",{focusSend:true}));
-for(const b of D.querySelectorAll("[data-room-tab]"))b.addEventListener("click",()=>goRoom(b.dataset.roomTab));
+for(const b of D.querySelectorAll("[data-room-tab]"))ev(b,"click",()=>goRoom(b.dataset.roomTab));
 const drawChips=m=>m.renderFileChips($,st,{isLocked:()=>busy||loading>0,onChange:checkCap});
 const addFiles=(l,ns=null)=>(busy||!l?.length)?Promise.resolve():withLoad(async()=>{
 const g=gen;try{
@@ -89,19 +88,19 @@ st.files.push(...batch);err("");drawChips(m);checkCap();
 }catch(e){if(g===gen){err(e?.message||"Could not read files.");flow().then(drawChips).catch(()=>{});checkCap();}}
 });
 on("attach-btn","click",()=>$("file-picker").click());on("file-picker","change",async e=>{await addFiles(e.target.files);e.target.value="";});
-noteEl.addEventListener("input",()=>{noteEl.rows=Math.min(10,Math.max(5,noteEl.value.split("\n").reduce((a,l)=>a+Math.max(1,Math.ceil((l.length||1)/50)),0)));checkCap();});
-D.addEventListener("paste",async e=>{if(busy||!onPad()||!e.clipboardData)return;const cd=e.clipboardData,ls=cd.files?.length?[...cd.files]:[...(cd.items||[])].filter(x=>x.kind==="file").map(x=>x.getAsFile()).filter(Boolean);if(ls.length){e.preventDefault();await addFiles(ls);}});
-const pad=$("scratchpad"),setDrag=v=>{pad.classList.toggle("is-drag",v);R.classList.toggle("is-win-drag",v);};
+ev(noteEl,"input",()=>{noteEl.rows=Math.min(10,Math.max(5,noteEl.value.split("\n").reduce((a,l)=>a+Math.max(1,Math.ceil((l.length||1)/50)),0)));checkCap();});
+ev(D,"paste",async e=>{if(busy||!onPad()||!e.clipboardData)return;const cd=e.clipboardData,ls=cd.files?.length?[...cd.files]:[...(cd.items||[])].filter(x=>x.kind==="file").map(x=>x.getAsFile()).filter(Boolean);if(ls.length){e.preventDefault();await addFiles(ls);}});
+const pad=$("scratchpad"),setDrag=v=>{tg(pad,"is-drag",v);tg(R,"is-win-drag",v);};
 won("dragenter",e=>{if(onPad()&&e.dataTransfer?.types?.includes("Files")){e.preventDefault();st.drag++;setDrag(true);}});
 won("dragover",e=>{if(onPad()&&(st.drag>0||e.dataTransfer?.types?.includes("Files")))e.preventDefault();});
 won("dragleave",()=>{if(st.drag>0&&--st.drag===0){setDrag(false);checkCap();}});
 won("drop",async e=>{if(!st.drag&&st.room!=="send")return;e.preventDefault();st.drag=0;setDrag(false);if(!onPad()||busy)return;await withLoad(async()=>{const g=gen;try{const r=await(await flow()).readDroppedItems(e.dataTransfer);if(g===gen&&r.files.length)await addFiles(r.files,r.names);}catch(ex){if(g===gen)err(ex?.message||"Could not read drop.");}});});
 const clearPass=()=>{pi.value="";pi.type="password";pr.textContent="Show";upEnt();checkCap();};
 on("pass-clear","click",clearPass);on("pass-rm-inline","click",clearPass);
-on("pass-toggle","click",()=>{const o=$("pass-row").hidden;hd("pass-row",!o);pt.classList.toggle("is-on",o);sa(pt,"expanded",o);if(o){pi.focus();upEnt();}else{pi.type="password";pr.textContent="Show";}checkCap();});
+on("pass-toggle","click",()=>{const o=$("pass-row").hidden;hd("pass-row",!o);tg(pt,"is-on",o);sa(pt,"expanded",o);if(o){pi.focus();upEnt();}else{pi.type="password";pr.textContent="Show";}checkCap();});
 on("pass-input","input",()=>{checkCap();upEnt();});on("pass-input","keydown",e=>{if(e.key==="Enter"&&!e.metaKey&&!e.ctrlKey){e.preventDefault();handleSeal();}});
 on("pass-reveal","click",()=>{const s=pi.type==="password";pi.type=s?"text":"password";pr.textContent=s?"Hide":"Show";});
-const wireDlg=$("wire-proof-dialog");on("wire-proof-close","click",()=>wireDlg.close());wireDlg?.addEventListener("click",e=>{e.target===wireDlg&&wireDlg.close();});wireDlg?.addEventListener("close",()=>{const r=wireDlg._ret;wireDlg._ret=null;r?.focus?.();});
+const wireDlg=$("wire-proof-dialog");on("wire-proof-close","click",()=>wireDlg.close());ev(wireDlg,"click",e=>{e.target===wireDlg&&wireDlg.close();});ev(wireDlg,"close",()=>{const r=wireDlg._ret;wireDlg._ret=null;r?.focus?.();});
 on("about-btn","click",()=>{loadV();flow().then(m=>m.openAboutDialog($)).catch(()=>{});});
 async function handleSeal(fm=null){
 if(busy||!onPad())return{ok:false,error:"Busy."};
@@ -115,7 +114,7 @@ try{return await(await flow()).executeSeal({$,st,note,pass,runMode:rm,p2p,showFb
 catch(e){const m=e?.message||"Could not seal drop.";if(!isStale())err(m);return{ok:false,error:m};}finally{if(g===gen){sealAc=null;busy=cs.inert=false;syncLock();}}
 }
 on("seal-btn","click",()=>handleSeal());on("offline-seal-btn","click",()=>handleSeal("offline"));
-D.addEventListener("keydown",e=>{
+ev(D,"keydown",e=>{
 if(e.key==="Escape"&&burnMu&&!burnMu.hidden){closeMenu();burnTr?.focus();return;}
 if((e.metaKey||e.ctrlKey)&&e.key==="Enter"&&onPad()){e.preventDefault();handleSeal();return;}
 const t=e.target,ty=t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT"||t.isContentEditable);
