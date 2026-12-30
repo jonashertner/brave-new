@@ -173,9 +173,17 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
   }
 
   const ROOM_MAP = { lock: "send", open: "open", pq: "receive", split: "method", verify: "verify" };
+  let dark = false;
+  let themePinned = false;
+  function applyTheme(isDark) {
+    dark = Boolean(isDark);
+    if (dark) R.dataset.theme = "dark";
+    else delete R.dataset.theme;
+    $("theme-btn")?.setAttribute("aria-pressed", String(dark));
+    $("theme-btn")?.setAttribute("aria-label", dark ? "Switch to light room" : "Switch to dark room");
+  }
   function setSealed(on) {
-    if (on) R.dataset.sealed = "true";
-    else delete R.dataset.sealed;
+    if (!themePinned) applyTheme(Boolean(on));
     if ($("lock-hero")) $("lock-hero").hidden = Boolean(on);
     if ($("lock-composer")) $("lock-composer").hidden = Boolean(on);
     if ($("lock-out")) $("lock-out").hidden = !on;
@@ -183,8 +191,7 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
 
   function setTab(name) {
     R.dataset.room = ROOM_MAP[name] || "send";
-    if (name === "lock" && !$("lock-out").hidden) R.dataset.sealed = "true";
-    else delete R.dataset.sealed;
+    if (!themePinned) applyTheme(name === "lock" && !$("lock-out").hidden);
     for (const k of ["lock", "open", "pq", "split", "verify"]) {
       const p = $("pane-" + k);
       const b = $("t-" + k);
@@ -203,13 +210,9 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
   $("offline-seam-btn")?.addEventListener("click", () => { setTab("verify"); $("local-selftest-btn")?.click(); });
   $("offline-brand")?.addEventListener("click", (e) => { e.preventDefault(); setTab("lock"); });
 
-  let dark = false;
   $("theme-btn")?.addEventListener("click", () => {
-    dark = !dark;
-    if (dark) R.dataset.theme = "dark";
-    else delete R.dataset.theme;
-    $("theme-btn").setAttribute("aria-pressed", String(dark));
-    $("theme-btn").setAttribute("aria-label", dark ? "Switch to light room" : "Switch to dark room");
+    themePinned = true;
+    applyTheme(!dark);
   });
 
   const aboutDlg = $("about-dialog");

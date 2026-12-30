@@ -24,7 +24,7 @@ const TEXT_EXT_RE = /\.(txt|md|markdown|json|csv|tsv|xml|yaml|yml|toml|ini|log|j
 const BIDI_RE = /[\u202a-\u202e\u2066-\u2069\u200e\u200f]/g;
 const STRICT_LOOPBACK_RAW_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-export const STARTER_FOLDERS = ["/Documents", "/Tax", "/Medical", "/Personal"];
+export const STARTER_FOLDERS = ["/Documents", "/Personal"];
 
 export const LOCAL_AI_PRESETS = [
   { id: "ollama", label: "Ollama", endpoint: "http://127.0.0.1:11434", shortHost: "127.0.0.1:11434" },
@@ -840,19 +840,33 @@ export async function mountFilesRoom(mount) {
         personStatus.hidden = true;
         let sub = null;
         let rawPlain = null;
+        let zipBytes = null;
         let sealed = null;
         try {
           sub = await bfs.readSubtreeFiles(state.store, state.auth, folderPath, { maxTotalBytes: MAX_ONEREAD_PLAIN_BYTES });
           if (!sub.files.length) {
             throw new Error(`Add at least one file inside ${folderPath} before generating a 1-read link.`);
           }
-          const packFiles = sub.files.map((f) => ({
-            name: f.relPath,
-            type: f.mime || bfs.guessMime(f.relPath),
-            bytes: f.bytes,
-          }));
+          const hasNestedSubfolders = sub.files.some((f) => f.relPath.includes("/"));
+          let packFiles;
+          let shareNote;
+          if (hasNestedSubfolders) {
+            zipBytes = buildStoreZip(sub.files.map((f) => ({ name: f.relPath, bytes: f.bytes, mtime: f.mtime })));
+            const zipName = `${folderSlug || "folder"}.zip`;
+            const previewPaths = sub.files.slice(0, 20).map((f) => `- ${f.relPath}`);
+            if (sub.files.length > 20) previewPaths.push(`- ...and ${sub.files.length - 20} more`);
+            packFiles = [{ name: zipName, type: "application/zip", bytes: zipBytes }];
+            shareNote = `Shared folder: ${folderPath} (${sub.files.length} file${sub.files.length === 1 ? "" : "s"}, nested folder structure preserved in ${zipName}):\n${previewPaths.join("\n")}`;
+          } else {
+            packFiles = sub.files.map((f) => ({
+              name: f.relPath,
+              type: f.mime || bfs.guessMime(f.relPath),
+              bytes: f.bytes,
+            }));
+            shareNote = `Shared folder: ${folderPath} (${packFiles.length} file${packFiles.length === 1 ? "" : "s"})`;
+          }
           rawPlain = bne2.packEnvelope({
-            note: `Shared folder: ${folderPath} (${packFiles.length} file${packFiles.length === 1 ? "" : "s"})`,
+            note: shareNote,
             files: packFiles,
           });
           sealed = await bne2.sealSymmetric(rawPlain, { offline: false, dualCipher: true });
@@ -910,6 +924,7 @@ export async function mountFilesRoom(mount) {
           personErr.hidden = false;
         } finally {
           if (sub) for (const f of sub.files) f.bytes?.fill(0);
+          zipBytes?.fill(0);
           rawPlain?.fill(0);
           sealed?.keyBytes?.fill(0);
           sealed?.ciphertext?.fill(0);
@@ -1817,7 +1832,7 @@ export async function mountFilesRoom(mount) {
             targetStore,
             vk,
             STARTER_FOLDERS.map((p) => ({ op: "mkdir", path: p })),
-            { deviceId: "browser", authorNote: "Create starter folders (/Documents, /Tax, /Medical, /Personal)" }
+            { deviceId: "browser", authorNote: "Create starter folders (/Documents, /Personal)" }
           );
         }
 
@@ -1867,8 +1882,8 @@ export async function mountFilesRoom(mount) {
     });
 
     const createIntro = hasDirPicker
-      ? "Pick or create an empty folder inside iCloud Drive, your cloud drive, or Documents. Because every file inside is already encrypted, your cloud drive syncs it across devices automatically with zero setup."
-      : "Creates encrypted folders saved right in this browser. Download an encrypted backup (.bravefs) whenever you want a copy for another device.";
+      ? "Pick or create an empty folder inside iCloud Drive, your cloud drive, or Documents so your cloud drive syncs encrypted files automatically. Saving in this browser keeps folders locally, and reloading locks them until you unlock again with your .bravefs-key or recovery sheet."
+      : "Creates encrypted folders saved right in this browser. Reloading locks them until you unlock again with your .bravefs-key or recovery sheet. Download an encrypted backup (.bravefs) whenever you want a copy for another device.";
 
     const createCard = el("div", { class: "panel-card fs-onboard-card" },
       el("strong", { class: "card-h", text: "Create private folders" }),
@@ -1877,8 +1892,8 @@ export async function mountFilesRoom(mount) {
       el("label", { class: "chk-opt" },
         starterChk,
         el("span", { class: "chk-copy" },
-          el("span", { class: "chk-title", text: "Start with /Documents, /Tax, /Medical, /Personal" }),
-          el("span", { class: "chk-desc", text: "Creates 4 isolated folders automatically, each with its own key." })
+          el("span", { class: "chk-title", text: "Start with /Documents, /Personal" }),
+          el("span", { class: "chk-desc", text: "Creates 2 isolated folders automatically, each with its own key." })
         )
       ),
       el("details", { class: "quiet-details" },
@@ -2866,7 +2881,7 @@ export async function mountFilesRoom(mount) {
       id: "fs-lease-path",
       class: "input mono",
       value: state.leaseFolder,
-      placeholder: "/ or /Tax",
+      placeholder: "/ or /Documents",
     });
     folderIn.addEventListener("input", () => { state.leaseFolder = folderIn.value; });
     folderIn.addEventListener("blur", () => {
@@ -3460,7 +3475,7 @@ export async function mountFilesRoom(mount) {
     const storeDir = `./${slug}`;
     const keyFile = `${slug}.bravefs-key`;
 
-    const askLocalCmd = `node brave-cli.mjs fs ask ${storeDir} --folder /Tax --prompt "Summarize receipts" --key ${keyFile} --local-only`;
+    const askLocalCmd = `node brave-cli.mjs fs ask ${storeDir} --folder /Documents --prompt "Summarize these files" --key ${keyFile} --local-only`;
     const mountCmd = `node brave-cli.mjs fs mount ${storeDir} --key ${keyFile}`;
     const syncS3Cmd = `node brave-cli.mjs fs sync ${storeDir} s3://my-bucket/${slug} --key ${keyFile}`;
     const syncCloudCmd = `node brave-cli.mjs fs sync ${storeDir} ~/Library/Mobile\\ Documents/com~apple~CloudDocs/${slug} --key ${keyFile}`;

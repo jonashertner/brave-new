@@ -407,7 +407,7 @@ test("CLI fs mount-mcp --local-only exposes local-only policy metadata, isolates
 });
 
 test("Browser Files helpers: buildStoreZip produces valid PKZIP, scoped folder export isolates single folder, and UI copy is plain English", async () => {
-  assert.deepEqual(STARTER_FOLDERS, ["/Documents", "/Tax", "/Medical", "/Personal"]);
+  assert.deepEqual(STARTER_FOLDERS, ["/Documents", "/Personal"]);
   assert.deepEqual(LOCAL_AI_PRESETS.map((p) => p.endpoint), [
     "http://127.0.0.1:11434",
     "http://127.0.0.1:1234",
@@ -463,7 +463,7 @@ print(json.dumps(data, ensure_ascii=False))`,
   for (const expected of [
     "Create private folders",
     "Open existing folders",
-    "Start with /Documents, /Tax, /Medical, /Personal",
+    "Start with /Documents, /Personal",
     "Save your Printable Recovery Sheet",
     "Advanced key options",
     "Share with a person",
@@ -486,7 +486,41 @@ print(json.dumps(data, ensure_ascii=False))`,
     /Pending edit proposals/i,
     /Session only \(browser memory\)/i,
     /dropbox/i,
+    /Start with \/Documents, \/Tax/i,
+    /\/Tax\b/i,
+    /\/Medical\b/i,
   ]) {
     assert.equal(forbidden.test(filesSrc), false, `Forbidden pattern ${forbidden} found in site/files.js`);
+  }
+
+  // 3. Wave 247 QA regressions: nested folder .bravefs isolation, unclipped CLI rows, contrast, theme override, drop-cue
+  const viewsCss = fs.readFileSync(path.join(ROOT, "site/views.css"), "utf8");
+  const stylesCss = fs.readFileSync(path.join(ROOT, "site/styles.css"), "utf8");
+  const appJs = fs.readFileSync(path.join(ROOT, "site/app.js"), "utf8");
+  assert.equal(/\.cmd-row code\{[^}]*text-overflow:ellipsis/.test(viewsCss), false, ".cmd-row code must wrap rather than clip commands");
+  assert.match(viewsCss, /\.input::placeholder[^{]*\{color:var\(--ink-2\);opacity:1\}/, "Input placeholders must use full --ink-2 contrast");
+  assert.match(stylesCss, /\.drop-cue\{display:none\}/, "styles.css must hide .drop-cue before views.css loads");
+  assert.equal(stylesCss.includes('data-sealed="true"'), false, "styles.css must not force dark theme over explicit light selection");
+  assert.match(appJs, /st\.tSet/, "app.js must preserve explicit theme toggles on sealed Send receipts");
+  assert.match(filesSrc, /Reloading locks them until you unlock again/i, "files.js must explain browser reload lock behavior");
+  assert.match(filesSrc, /nested folder structure preserved in/i, "files.js must preserve nested folder structure in 1-read folder ZIP links");
+
+  // 4. Nested subtree .bravefs export & restore isolates /Documents/House-Purchase from /Personal
+  const nestedStore = new browserFs.MemoryStore();
+  const { vaultKey: nestedVk } = await browserFs.generateVaultKey({ sigMode: "ed25519" });
+  try {
+    await browserFs.initVault(nestedStore, nestedVk, { sigMode: "ed25519" });
+    await browserFs.commitVaultMutations(nestedStore, nestedVk, [
+      { op: "put", path: "/Documents/House-Purchase/Contracts/draft.txt", bytes: ENC.encode("Contract draft 2026") },
+      { op: "put", path: "/Documents/House-Purchase/Floorplans/plan.txt", bytes: ENC.encode("Floorplan ground level") },
+      { op: "put", path: "/Personal/private-note.txt", bytes: ENC.encode("PERSONAL_SECRET_NEVER_EXPORTED") },
+    ], { sigMode: "ed25519" });
+    const nestedExp = await browserFs.exportSubtreeOffline(nestedStore, nestedVk, { subtreePath: "/Documents/House-Purchase", format: "bundle" });
+    const nestedUnpacked = await browserFs.extractOfflineArchive(nestedExp.archiveBytes, { unlockCode: nestedExp.unlockCode });
+    assert.deepEqual(nestedUnpacked.files.map((f) => f.path), ["/Contracts/draft.txt", "/Floorplans/plan.txt"]);
+    assert.deepEqual([...(nestedUnpacked.dirs || [])].sort(), ["/Contracts", "/Floorplans"]);
+    assert.equal(nestedUnpacked.files.some((f) => f.path.includes("Personal") || f.path.includes("private-note")), false);
+  } finally {
+    nestedVk.wipe();
   }
 });

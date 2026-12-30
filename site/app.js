@@ -16,12 +16,12 @@ const withLoad=async f=>{const g=gen;loading++;syncLock();try{return await f();}
 const dropOpen=()=>{try{st.openCleanup?.();}catch{}st.openCleanup=st.openId=null;},dropRecv=()=>{try{st.recvCtrl?.dispose?.();}catch{}st.recvCtrl=st.recvKey=null;};
 const loadV=()=>{if(vc)return;vc=1;const l=D.createElement("link");l.rel="stylesheet";l.href="/views.css";D.head.append(l);};setTimeout(loadV,0);
 (typeof requestIdleCallback==="function"?requestIdleCallback:f=>setTimeout(f,700))(()=>{import("./wasm-accel.js").then(m=>m.initWasmAccel()).catch(()=>{});import("./bne2.js").catch(()=>{});flow().catch(()=>{});});
-const syncMeta=()=>{const dk=st.theme==="dark"||st.sealed,mc=D.querySelector('meta[name="theme-color"]');if(mc)mc.content=dk?"#070707":"#ECECEA";const tb=$("theme-toggle");if(tb){sa(tb,"pressed",st.theme==="dark");sa(tb,"label",`Switch to ${st.theme==="dark"?"light":"dark"} room`);}};
+const syncMeta=()=>{const dk=st.theme==="dark",mc=D.querySelector('meta[name="theme-color"]');if(mc)mc.content=dk?"#070707":"#ECECEA";const tb=$("theme-toggle");if(tb){sa(tb,"pressed",dk);sa(tb,"label",`Switch to ${dk?"light":"dark"} room`);}};
 const setTheme=t=>{st.theme=t==="dark"?"dark":"light";t==="dark"?R.dataset.theme="dark":delete R.dataset.theme;syncMeta();};
-const setSealed=f=>{st.sealed=Boolean(f);st.sealed?R.dataset.sealed="true":delete R.dataset.sealed;hd("hero-copy",st.sealed);syncMeta();};
+const setSealed=f=>{st.sealed=Boolean(f);hd("hero-copy",st.sealed);if(!st.tSet)setTheme(st.sealed?"dark":"light");};
 st.setSealed=f=>setSealed(f&&st.room==="send");
-try{setTheme(sessionStorage.getItem("brave-theme"));}catch{setTheme("light");}
-on("theme-toggle","click",()=>{const n=st.theme==="dark"?"light":"dark";setTheme(n);try{sessionStorage.setItem("brave-theme",n);}catch{}});
+try{const sv=sessionStorage.getItem("brave-theme");if(sv)st.tSet=1;setTheme(sv);}catch{setTheme("light");}
+on("theme-toggle","click",()=>{st.tSet=1;const n=st.theme==="dark"?"light":"dark";setTheme(n);try{sessionStorage.setItem("brave-theme",n);}catch{}});
 const sw=navigator.serviceWorker;if(sw){const hc=Boolean(sw.controller);let rl=0;ev(sw,"controllerchange",()=>{if(hc&&!rl&&!loading&&onPad()&&!noteEl.value&&!st.files.length&&!pi.value&&!st.signEnabled&&!busy&&!st.openCleanup&&!st.openId&&!st.recvCtrl&&!st.filesCtrl){rl=1;location.reload();}});sw.register("/sw.js").then(r=>r?.update?.().catch(()=>{})).catch(()=>{});sw.ready?.then(()=>{st.pwaReady=true;}).catch(()=>{});}
 won("beforeinstallprompt",e=>{e.preventDefault();st.pwa=e;});won("appinstalled",()=>{st.pwa=null;});
 const syncOn=()=>{if(navigator.onLine===false&&st.mode!=="offline"&&ss.hidden)setMode("offline");};
