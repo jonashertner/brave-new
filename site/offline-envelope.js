@@ -133,7 +133,7 @@ const b64=s=>U.from(atob(s.replace(/\\s+/g,"")),c=>c.charCodeAt(0));
 const pk=s=>{let c=s.trim().replace(/^[^#]*#/,"").replace(/^[kp]\\./,""),n=c.toUpperCase().replace(/[\\s-]+/g,"").replace(/O/g,"0").replace(/[IL]/g,"1");if(n.length===52&&/^[0-9A-HJKMNP-TV-Z]+$/.test(n)){const o=N(32);let a=0,b=0,k=0;for(const x of n){a=a<<5|B.indexOf(x);b+=5;if(b>=8){b-=8;if(k<32)o[k++]=a>>>b}}if(k===32&&!(a&(1<<b)-1))return o}const u=c.replace(/-/g,"+").replace(/_/g,"/");return b64(u+"=".repeat((4-u.length%4)%4))};
 const eq=(a,b)=>a.length===b.length&&!a.reduce((x,v,i)=>x|(v^b[i]),0);
 const fmt=n=>n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(2)+" MB";
-const sn=n=>{let s=(String(n||"").split(/[/\\\\]+/).filter(Boolean).pop()||"").replace(/[\\x00-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]/g,"").replace(/[:*?"<>|]/g,"_").replace(/^[\\s.]+|[\\s.]+$/g,"");return!s||s==="."||s===".."?"file.bin":(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\\.|$)/i.test(s)?"_"+s:s).slice(0,180)};
+const sn=n=>{let s=(String(n||"").split(/[/\\\\]+/).filter(Boolean).pop()||"").replace(/[\\x00-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]/g,"").replace(/[:*?"<>|]/g,"_").replace(/^\\s+|[\\s.]+$/g,"").replace(/^\\.{2,}/,"");return!s||s==="."||s===".."?"file.bin":(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\\.|$)/i.test(s)?"_"+s:s).slice(0,180)};
 const sm=t=>/^(text\\/(html|javascript)|image\\/svg|application\\/(xhtml|javascript))/i.test(t||"")?O:t||O;
 async function dec(ct,sec){
 if(ct.length<87||D.decode(sb(ct,0,4))!=="BNE2")F("Invalid");

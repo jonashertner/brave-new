@@ -96,7 +96,8 @@ export function sanitizeFilename(name, fallback = "file.bin") {
   let seg = parts.length ? parts[parts.length - 1] : "";
   if (seg === "." || seg === "..") return fallback;
   seg = seg.replace(UNSAFE_NAME_RE, "").replace(/[:*?"<>|]/g, "_");
-  seg = seg.replace(/^[\s.]+|[\s.]+$/g, "");
+  seg = seg.replace(/^\s+|[\s.]+$/g, "");
+  if (seg.startsWith("..")) seg = seg.replace(/^\.+/, "");
   if (!seg || seg === "." || seg === "..") return fallback;
   if (RESERVED_WIN_RE.test(seg)) seg = `_${seg}`;
   if (ENC.encode(seg).byteLength > 200) {

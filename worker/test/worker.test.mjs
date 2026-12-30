@@ -238,7 +238,7 @@ test("Discovery endpoints: /llms.txt, /SKILL.md, /api/openapi.json, /.well-known
   const agentCard = await agentRes.json();
   assert.equal(agentCard.schema, "https://a2a-protocol.org/rel/agent-card");
   assert.equal(agentCard.name, "brave.new");
-  assert.equal(agentCard.version, "2.0.1");
+  assert.equal(agentCard.version, "2.0.2");
   assert.equal(agentCard.zeroKnowledge, true);
   assert.equal(agentCard.endpoints.mcpRemote, "https://brave.new/mcp");
   assert.equal(agentCard.cliExitCodes["3"], "not_found_or_burned");

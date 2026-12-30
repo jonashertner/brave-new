@@ -1,6 +1,7 @@
 // Deterministic Silver-Gelatin Botanical Pappus x Swiss Optical Reticle SVG Seal
 // Every byte of the 32-byte SHA-256 digest uniquely shapes the radial dandelion pappus crown.
 const HEX = /^[0-9a-f]{64}$/i;
+const escAttr = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 export function formatSealCode(hex) {
   const s = String(hex || "").trim().toUpperCase();
@@ -81,5 +82,5 @@ export function renderSealSvg(hex, { broken = false, tone = "jade", label = "" }
     ? `<path class="seal-fracture-cut" d="M18,78L78,18"/><path class="seal-fracture" d="M18,78L78,18"/>`
     : "";
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" class="seal-svg ${tone === "burn" ? "is-burn" : "is-jade"}${broken ? " is-broken" : ""}" role="img" aria-label="${aria}" data-seal-digest="${s.slice(0, 16)}"><circle class="seal-outer" cx="48" cy="48" r="44"/><path class="seal-inner-ring" d="${orbitD}${orbit2D}"/><g transform="rotate(${rot} 48 48)"><path class="seal-ticks" d="${wisps}"/><path class="seal-stroke" d="${rays}${plumes}"/>${drops ? `<path class="seal-mark" d="${drops}"/>` : ""}</g><circle class="seal-core-ring" cx="48" cy="48" r="7"/><circle class="seal-core" cx="48" cy="48" r="${cr}"/>${frac}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" class="seal-svg ${tone === "burn" ? "is-burn" : "is-jade"}${broken ? " is-broken" : ""}" role="img" aria-label="${escAttr(aria)}" data-seal-digest="${s.slice(0, 16)}"><circle class="seal-outer" cx="48" cy="48" r="44"/><path class="seal-inner-ring" d="${orbitD}${orbit2D}"/><g transform="rotate(${rot} 48 48)"><path class="seal-ticks" d="${wisps}"/><path class="seal-stroke" d="${rays}${plumes}"/>${drops ? `<path class="seal-mark" d="${drops}"/>` : ""}</g><circle class="seal-core-ring" cx="48" cy="48" r="7"/><circle class="seal-core" cx="48" cy="48" r="${cr}"/>${frac}</svg>`;
 }

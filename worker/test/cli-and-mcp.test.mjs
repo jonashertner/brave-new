@@ -508,7 +508,7 @@ test("CLI <-> browser BNE2 cross-compatibility, missing X-Brave-Ttl default, tra
     assert.equal(opened.note, "browser-to-cli-cross-compat");
     assert.equal(fs.existsSync(path.join(tmp, "escaped.txt")), false, "Traversal file must NEVER escape extractDir");
     assert.equal(fs.readFileSync(path.join(extractDir, "escaped.txt"), "utf8"), "safe-bytes-1");
-    assert.equal(fs.readFileSync(path.join(extractDir, "hidden-file"), "utf8"), "safe-bytes-2");
+    assert.equal(fs.readFileSync(path.join(extractDir, ".hidden-file"), "utf8"), "safe-bytes-2");
 
     // 2. CLI seal -> browser BNE2 decrypt
     const cliSealed = await runCli(["seal", "--note", "cli-to-browser-cross-compat", "--burn", "--server", base, "--json"]);

@@ -11,7 +11,7 @@
  *   5. mcp         Local zero-knowledge stdio MCP JSON-RPC 2.0 server (7 local crypto tools)
  */
 
-const VERSION = "2.0.1";
+const VERSION = "2.0.2";
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 const DEFAULT_SERVER = "https://brave.new";
 const ENC = new TextEncoder();
@@ -169,6 +169,30 @@ function validateCiphertextHeader(bytes) {
 function ctHexEq(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
   return crypto.timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+}
+
+export function encodeLabelHeaders(rawLabel) {
+  const clean = String(rawLabel || "").replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 64);
+  if (!clean) return {};
+  if (/[^\x20-\x7e]|%/.test(clean)) {
+    return {
+      "X-Brave-Label": encodeURIComponent(clean),
+      "X-Brave-Label-Encoding": "uri-utf8",
+    };
+  }
+  return { "X-Brave-Label": clean };
+}
+
+function decodeLabelFromReqHeaders(headers) {
+  const raw = String(headers?.["x-brave-label"] || "");
+  if (!raw) return "";
+  const enc = String(headers?.["x-brave-label-encoding"] || "").trim().toLowerCase();
+  if (enc === "uri-utf8") {
+    try {
+      return decodeURIComponent(raw).replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 64);
+    } catch {}
+  }
+  return raw.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 64);
 }
 
 export function formatSealCode(hex) {
@@ -996,7 +1020,7 @@ async function opPqKeygen({ outSecPath = null, outPubPath = null, passphrase = "
       method: "POST",
       headers: {
         "Content-Type": "application/octet-stream",
-        ...(label ? { "X-Brave-Label": label.slice(0, 64) } : {}),
+        ...encodeLabelHeaders(label),
       },
       body: kp.pubFile,
     });
@@ -1801,6 +1825,7 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
   const casSnaps = new Map();
   const casHeads = new Map();
   const casProposals = new Set();
+  const casDeletedProposals = new Set();
   const casTokenHash = casToken ? sha256Hex(String(casToken)) : "";
 
   let blobsDir = null;
@@ -1923,6 +1948,7 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
   function casGetHeadsAndProposals() {
     const heads = {};
     const proposals = new Set(casProposals);
+    const deletedProposals = new Set(casDeletedProposals);
     if (casStoreDir) {
       for (const ent of fs.readdirSync(path.join(casStoreDir, "heads"), { withFileTypes: true })) {
         if (!ent.isFile() || ent.isSymbolicLink() || !CAS_REF_RE.test(ent.name)) continue;
@@ -1930,11 +1956,15 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
         if (CAS_HEX64_RE.test(v)) heads[ent.name] = v;
       }
       for (const ent of fs.readdirSync(path.join(casStoreDir, "proposals"), { withFileTypes: true })) {
-        if (ent.isFile() && !ent.isSymbolicLink() && CAS_HEX64_RE.test(ent.name)) proposals.add(ent.name);
+        if (!ent.isFile() || ent.isSymbolicLink()) continue;
+        if (CAS_HEX64_RE.test(ent.name)) proposals.add(ent.name);
+        else if (ent.name.endsWith(".deleted") && CAS_HEX64_RE.test(ent.name.slice(0, -8))) {
+          deletedProposals.add(ent.name.slice(0, -8));
+        }
       }
     }
     for (const [k, v] of casHeads.entries()) heads[k] = v;
-    return { heads, proposals: [...proposals].sort() };
+    return { heads, proposals: [...proposals].sort(), deletedProposals: [...deletedProposals].sort() };
   }
 
   function casGetHead(ref) {
@@ -1958,13 +1988,22 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
   }
 
   function casPutProposal(snapId) {
-    if (casStoreDir) casAtomicWrite(path.join(casStoreDir, "proposals", snapId), `${snapId}\n`);
-    else casProposals.add(snapId);
+    casDeletedProposals.delete(snapId);
+    if (casStoreDir) {
+      fs.rmSync(path.join(casStoreDir, "proposals", `${snapId}.deleted`), { force: true });
+      casAtomicWrite(path.join(casStoreDir, "proposals", snapId), `${snapId}\n`);
+    } else {
+      casProposals.add(snapId);
+    }
   }
 
   function casDelProposal(snapId) {
     casProposals.delete(snapId);
-    if (casStoreDir) fs.rmSync(path.join(casStoreDir, "proposals", snapId), { force: true });
+    casDeletedProposals.add(snapId);
+    if (casStoreDir) {
+      fs.rmSync(path.join(casStoreDir, "proposals", snapId), { force: true });
+      casAtomicWrite(path.join(casStoreDir, "proposals", `${snapId}.deleted`), `${snapId}\n`);
+    }
   }
 
   function sweepExpired() {
@@ -2050,6 +2089,7 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
       "Content-Type": "application/json; charset=utf-8",
       "Content-Length": String(body.byteLength),
       "Cache-Control": "no-store",
+      ...(status === 413 ? { Connection: "close" } : {}),
       ...NO_INDEX_HEADER,
       ...extra,
     }));
@@ -2092,7 +2132,44 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
     res.end(headOnly ? undefined : data);
   }
 
+  function drainOversize(req, maxDrainBytes) {
+    return new Promise((resolve) => {
+      if (req.complete || req.readableEnded) { resolve(); return; }
+      let drained = 0;
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        req.removeListener("data", onData);
+        req.removeListener("end", finish);
+        req.removeListener("close", finish);
+        req.removeListener("error", finish);
+        resolve();
+      };
+      const onData = (chunk) => {
+        drained += chunk.byteLength;
+        if (drained > maxDrainBytes) finish();
+      };
+      const timer = setTimeout(finish, 2000);
+      if (typeof timer.unref === "function") timer.unref();
+      req.on("data", onData);
+      req.on("end", finish);
+      req.on("close", finish);
+      req.on("error", finish);
+      req.resume();
+    });
+  }
+
   function readBody(req, maxBytes) {
+    const rawCl = req.headers["content-length"];
+    if (rawCl !== undefined) {
+      const cl = Number(rawCl);
+      if (Number.isFinite(cl) && cl > maxBytes) {
+        const drainCap = cl <= maxBytes + 8 * 1024 * 1024 ? cl : 2 * 1024 * 1024;
+        return drainOversize(req, drainCap).then(() => ({ status: 413, error: "Payload exceeds maximum size limit" }));
+      }
+    }
     return new Promise((resolve, reject) => {
       const chunks = [];
       let total = 0;
@@ -2102,8 +2179,8 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
         total += chunk.byteLength;
         if (total > maxBytes) {
           done = true;
-          req.destroy();
-          resolve({ status: 413, error: "Payload exceeds maximum size limit" });
+          chunks.length = 0;
+          drainOversize(req, 8 * 1024 * 1024).then(() => resolve({ status: 413, error: "Payload exceeds maximum size limit" }));
           return;
         }
         chunks.push(chunk);
@@ -2228,6 +2305,13 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
         return rawMan ? wrap(JSON.parse(rawMan.toString("utf8"))) : wrap({ error: "Manifest not found" }, true);
       }
       if (name === "get_agent_protocol") {
+        if (args.format !== undefined && args.format !== "markdown" && args.format !== "skill" && args.format !== "openapi") {
+          return sendJson(res, 200, {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: "Invalid params: format must be 'markdown', 'skill', or 'openapi'" },
+          });
+        }
         const f = args.format || "markdown";
         if (f === "skill") return wrap(buildLocalSkillMd(origin));
         if (f === "openapi") return wrap(buildLocalOpenApi(origin));
@@ -2528,14 +2612,14 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
         const prekeyTokenSha256 = sha256Hex(prekeyToken);
         const rawSigner = String(req.headers["x-brave-prekey-signer"] || "").trim().toLowerCase();
         const prekeySignerPubHex = HEX64_RE.test(rawSigner) ? rawSigner : "";
-        const label = String(req.headers["x-brave-label"] || "").replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 64);
+        const label = decodeLabelFromReqHeaders(req.headers);
         const expiresAtMs = Date.now() + PUBKEY_TTL * 1000;
         const expiresAt = new Date(expiresAtMs).toISOString();
-        const rec = { id, bytes: read.bytes, pubSha256, prekeyTokenSha256, prekeySignerPubHex, prekeys: [], label, expiresAt, expiresAtMs };
+        const rec = { id, bytes: read.bytes, pubSha256, prekeyTokenSha256, prekeySignerPubHex, prekeys: [], spentPrekeyIds: [], label, expiresAt, expiresAtMs };
         pubkeys.set(id, rec);
         if (pubkeysDir) {
           fs.writeFileSync(path.join(pubkeysDir, `${id}.pub`), read.bytes);
-          fs.writeFileSync(path.join(pubkeysDir, `${id}.json`), JSON.stringify({ id, pubSha256, prekeyTokenSha256, prekeySignerPubHex, prekeys: [], label, expiresAt, expiresAtMs }));
+          fs.writeFileSync(path.join(pubkeysDir, `${id}.json`), JSON.stringify({ id, pubSha256, prekeyTokenSha256, prekeySignerPubHex, prekeys: [], spentPrekeyIds: [], label, expiresAt, expiresAtMs }));
         }
         return sendJson(res, 201, { id, bytes: read.bytes.byteLength, pubSha256, label, expiresAt, prekeyToken });
       }
@@ -2578,9 +2662,19 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
         if (typeof body.signerPubHex === "string" && HEX64_RE.test(body.signerPubHex)) {
           rec.prekeySignerPubHex = body.signerPubHex.toLowerCase();
         }
-        rec.prekeys = [...(rec.prekeys || []), ...clean].slice(0, 32);
+        const liveIds = new Set((rec.prekeys || []).map((p) => p.prekeyId));
+        const spentIds = new Set(rec.spentPrekeyIds || []);
+        const nextPool = [...(rec.prekeys || [])];
+        for (const item of clean) {
+          if (nextPool.length >= 32) break;
+          if (!liveIds.has(item.prekeyId) && !spentIds.has(item.prekeyId)) {
+            liveIds.add(item.prekeyId);
+            nextPool.push(item);
+          }
+        }
+        rec.prekeys = nextPool;
         if (pubkeysDir) {
-          fs.writeFileSync(path.join(pubkeysDir, `${id}.json`), JSON.stringify({ id: rec.id, pubSha256: rec.pubSha256, prekeyTokenSha256: rec.prekeyTokenSha256, prekeySignerPubHex: rec.prekeySignerPubHex, prekeys: rec.prekeys, label: rec.label, expiresAt: rec.expiresAt, expiresAtMs: rec.expiresAtMs }));
+          fs.writeFileSync(path.join(pubkeysDir, `${id}.json`), JSON.stringify({ id: rec.id, pubSha256: rec.pubSha256, prekeyTokenSha256: rec.prekeyTokenSha256, prekeySignerPubHex: rec.prekeySignerPubHex, prekeys: rec.prekeys, spentPrekeyIds: rec.spentPrekeyIds || [], label: rec.label, expiresAt: rec.expiresAt, expiresAtMs: rec.expiresAtMs }));
         }
         return sendJson(res, 200, { ok: true, count: rec.prekeys.length });
       }
@@ -2600,8 +2694,10 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
         }
         const popped = pool.shift();
         rec.prekeys = pool;
+        rec.spentPrekeyIds = rec.spentPrekeyIds || [];
+        if (!rec.spentPrekeyIds.includes(popped.prekeyId)) rec.spentPrekeyIds.push(popped.prekeyId);
         if (pubkeysDir) {
-          fs.writeFileSync(path.join(pubkeysDir, `${id}.json`), JSON.stringify({ id: rec.id, pubSha256: rec.pubSha256, prekeyTokenSha256: rec.prekeyTokenSha256, prekeySignerPubHex: rec.prekeySignerPubHex, prekeys: rec.prekeys, label: rec.label, expiresAt: rec.expiresAt, expiresAtMs: rec.expiresAtMs }));
+          fs.writeFileSync(path.join(pubkeysDir, `${id}.json`), JSON.stringify({ id: rec.id, pubSha256: rec.pubSha256, prekeyTokenSha256: rec.prekeyTokenSha256, prekeySignerPubHex: rec.prekeySignerPubHex, prekeys: rec.prekeys, spentPrekeyIds: rec.spentPrekeyIds, label: rec.label, expiresAt: rec.expiresAt, expiresAtMs: rec.expiresAtMs }));
         }
         return sendJson(res, 200, { prekeyId: popped.prekeyId, pubkeyB64: popped.pubkeyB64, sigB64: popped.sigB64, signerPubHex: rec.prekeySignerPubHex || "", remaining: pool.length });
       }
@@ -2612,13 +2708,15 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
         if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, {}, headOnly);
         const rec = getPubkeyRec(id);
         if (!rec) return sendJson(res, 404, { error: "Public key not found" }, {}, headOnly);
+        const lblHdrs = encodeLabelHeaders(rec.label);
         res.writeHead(200, secHeaders({
           "Content-Type": "application/octet-stream",
           "Content-Length": String(rec.bytes.byteLength),
           "Cache-Control": "no-store",
           ...NO_INDEX_HEADER,
           "X-Brave-Pub-Sha256": rec.pubSha256,
-          "X-Brave-Label": rec.label,
+          "X-Brave-Label": lblHdrs["X-Brave-Label"] || "",
+          ...(lblHdrs["X-Brave-Label-Encoding"] ? { "X-Brave-Label-Encoding": lblHdrs["X-Brave-Label-Encoding"] } : {}),
           "X-Brave-Expires-At": rec.expiresAt,
           ...(rec.prekeySignerPubHex ? { "X-Brave-Prekey-Signer": rec.prekeySignerPubHex } : {}),
           "X-Brave-Prekeys-Remaining": String((rec.prekeys || []).length),
@@ -2717,8 +2815,23 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
               return sendJson(res, 409, { error: "CAS head conflict", ref, currentHead: curHead });
             }
           } else if (req.headers["if-match"]) {
-            const exp = String(req.headers["if-match"]).trim().replace(/^W\//i, "").replace(/^"|"$/g, "");
-            if (!CAS_HEX64_RE.test(exp) || curHead === null || !ctHexEq(curHead, exp)) {
+            const rawIfMatch = String(req.headers["if-match"]).trim();
+            let matched = false;
+            if (rawIfMatch === "*") {
+              matched = curHead !== null;
+            } else if (curHead !== null) {
+              const tags = rawIfMatch.split(",").map((t) => t.trim()).filter(Boolean);
+              for (const tag of tags) {
+                if (/^W\//i.test(tag)) continue; // RFC 9110 strong comparison forbids weak validators
+                const mTag = /^"([^"]+)"$/.exec(tag);
+                const val = mTag ? mTag[1] : tag;
+                if (CAS_HEX64_RE.test(val) && ctHexEq(curHead, val)) {
+                  matched = true;
+                  break;
+                }
+              }
+            }
+            if (!matched) {
               return sendJson(res, 409, { error: "CAS head conflict", ref, currentHead: curHead });
             }
           }
@@ -3515,7 +3628,7 @@ USAGE:
   node brave-cli.mjs receive-send <pubkey-or-to-url> [--note text] [--file path] [--pass psk] [--kdf argon2id|pbkdf2] [--sign-pq [key.json]] [--sign [key.json]] [--legacy-v1] [--out file.pivault] [--upload] [--burn|--24h|--7d] [--server url] [--json]
   node brave-cli.mjs receive-open <pivault-or-url> --key <key.sec-or-paper-seed> [--key-pass pass] [--pass psk] [--expect-signer words-or-fp] [--out dir] [--json]
   (Aliases: pq-keygen = receive-init, pq-seal = receive-send, pq-open = receive-open)
-  node brave-cli.mjs verify-release [--url https://brave.new] [--dns] [--dns-host _release.brave.new] [--github jonashertner/brave-new] [--tag v2.0.1] [--manifest RELEASE-MANIFEST.json] [--integrity integrity.json] [--check-assets] [--json]
+  node brave-cli.mjs verify-release [--url https://brave.new] [--dns] [--dns-host _release.brave.new] [--github jonashertner/brave-new] [--tag v2.0.2] [--manifest RELEASE-MANIFEST.json] [--integrity integrity.json] [--check-assets] [--json]
   node brave-cli.mjs fs <init|add|ls|tree|cat|get|mkdir|rm|mv|log|verify|restore|export-offline|import-offline|recover-key|lease|revoke-lease|mount-mcp|proposals|accept-proposal|discard-proposal|sync|mount> [...]
   (Alias: bravefs = fs)
   node brave-cli.mjs serve [--host 127.0.0.1] [--port 8787] [--data-dir ./data] [--cas-token secret]

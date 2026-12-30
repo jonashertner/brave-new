@@ -304,6 +304,32 @@ async function generatePrekeyBatch(wasm, count, suiteBitmap, onTick) {
   return results;
 }
 
+function encodeLabelHeaders(rawLabel) {
+  const clean = String(rawLabel || "").replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 64);
+  if (!clean) return {};
+  if (/[^\x20-\x7e]|%/.test(clean)) {
+    return {
+      "X-Brave-Label": encodeURIComponent(clean),
+      "X-Brave-Label-Encoding": "uri-utf8",
+    };
+  }
+  return { "X-Brave-Label": clean };
+}
+
+function decodeLabelResponse(headers) {
+  const raw = headers.get("x-brave-label") || "";
+  if (!raw) return "";
+  const enc = (headers.get("x-brave-label-encoding") || "").trim().toLowerCase();
+  if (enc === "uri-utf8") {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
 export async function mountReceiveHub(mount, { focusOpen = false, focusSend = false } = {}) {
   mount.className = "paper-card pad-card";
   mount.textContent = "";
@@ -390,7 +416,7 @@ export async function mountReceiveHub(mount, { focusOpen = false, focusSend = fa
           method: "POST",
           headers: {
             "Content-Type": "application/octet-stream",
-            ...(label ? { "X-Brave-Label": label } : {}),
+            ...encodeLabelHeaders(label),
             ...(signerPubHex ? { "X-Brave-Prekey-Signer": signerPubHex } : {}),
           },
           body: kp.pubFile,
@@ -774,7 +800,7 @@ export async function mountSendTo(mount, pubId) {
 
   const pubBytes = new Uint8Array(await res.arrayBuffer());
   const pubSha256 = await sha256Hex(pubBytes);
-  const label = res.headers.get("x-brave-label") || "";
+  const label = decodeLabelResponse(res.headers);
   const boundSignerHex = (res.headers.get("x-brave-prekey-signer") || "").trim().toLowerCase();
   let parsed;
   try { parsed = await pivault2.pivault2ParsePub(pubBytes, { cryptoEngine: engine }); }

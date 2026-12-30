@@ -19,7 +19,7 @@ import path from "node:path";
 const DEC = new TextDecoder();
 const ENC = new TextEncoder();
 const VAULT_MCP_PROTOCOL_VERSION = "2025-03-26";
-const VAULT_CLI_VERSION = "2.0.1";
+const VAULT_CLI_VERSION = "2.0.2";
 const MAX_MCP_MESSAGE_BYTES = 16 * 1024 * 1024; // 16 MiB stdin frame cap
 const MAX_MCP_READ_BYTES = 4 * 1024 * 1024; // 4 MiB response cap per fs_read
 const MAX_MCP_WRITE_BYTES = 4 * 1024 * 1024; // 4 MiB payload cap per fs_propose_write
@@ -294,8 +294,20 @@ export async function runScopedVaultMcpServer({
     }
 
     if (method === "tools/call") {
-      const name = params.name;
-      const a = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
+      if (!msg.params || typeof msg.params !== "object" || Array.isArray(msg.params)) {
+        writeMsg({ jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid params: expected object" } });
+        return;
+      }
+      const name = msg.params.name;
+      if (typeof name !== "string" || !name) {
+        writeMsg({ jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid params: tool name required" } });
+        return;
+      }
+      if (msg.params.arguments !== undefined && (!msg.params.arguments || typeof msg.params.arguments !== "object" || Array.isArray(msg.params.arguments))) {
+        writeMsg({ jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid params: arguments must be an object" } });
+        return;
+      }
+      const a = msg.params.arguments || {};
       try {
         // Mandatory TTL expiry enforcement on EVERY tool call!
         leaseCtx.assertNotExpired(Date.now());
@@ -320,6 +332,14 @@ export async function runScopedVaultMcpServer({
           if (typeof a.path !== "string" || !a.path.trim()) {
             return okTool(id, { ok: false, error: "path is required" }, true);
           }
+          if (a.encoding !== undefined && a.encoding !== "utf8" && a.encoding !== "base64") {
+            writeMsg({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32602, message: "Invalid params: encoding must be 'utf8' or 'base64'" },
+            });
+            return;
+          }
           const stat = await treeMod.statPath(store, leaseCtx, a.path);
           if (!stat) return okTool(id, { ok: false, error: "File not found" }, true);
           if (stat.kind !== "file") return okTool(id, { ok: false, error: "Path is a directory, not a file" }, true);
@@ -334,10 +354,16 @@ export async function runScopedVaultMcpServer({
           const content = encoding === "base64" ? Buffer.from(bytes).toString("base64") : DEC.decode(bytes);
           const inj = encoding === "utf8" ? scanTextForInjection(content) : { flagged: false, patterns: [] };
           const taintBoundary = `BRAVEFS_TAINT_${crypto.randomBytes(8).toString("hex").toUpperCase()}`;
-          const normPath = treeMod.normalizeVaultPath(a.path);
+          const scope = treeMod.normalizeVaultPath(leaseCtx.subtreePath);
+          const normReq = treeMod.normalizeVaultPath(a.path);
+          const canonicalPath = scope === "/"
+            ? normReq
+            : String(a.path).startsWith("/")
+              ? normReq
+              : treeMod.joinVaultPath(scope, normReq);
           const payload = {
             ok: true,
-            path: normPath,
+            path: canonicalPath,
             name: entry.name,
             size: entry.size,
             mime: entry.mime,
@@ -855,16 +881,44 @@ export async function runVaultCli(argv) {
   if (sub === "export-offline") {
     const [storeSpec, subtree = "/"] = pos;
     if (!storeSpec || !flags.out) {
-      throw makeVaultCliError("Usage: fs export-offline <store> --key <file> [subtree] --out <archive.bravefs|archive.pivault>", 2);
+      throw makeVaultCliError("Usage: fs export-offline <store> --key <file> [subtree] --out <archive.bravefs|archive.pivault> [--key-pass <pass>] [--archive-pass <pass>]", 2);
     }
     const store = storeMod.openStore(storeSpec, { token: flags.token || "" });
-    const vk = await treeMod.loadVaultKey(flags.key, { passphrase: flags["key-pass"] || "" });
+    let keyIsEncrypted = false;
+    if (typeof flags.key === "string" && flags.key.trim()) {
+      try {
+        const rawKeyText = flags.key.trim().startsWith("{")
+          ? flags.key.trim()
+          : (fs.existsSync(flags.key) ? fs.readFileSync(flags.key, "utf8").trim() : "");
+        if (rawKeyText.startsWith("{")) {
+          keyIsEncrypted = JSON.parse(rawKeyText)?.format === "BRAVEFS-KEY-ENC-1";
+        }
+      } catch {}
+    }
+    const hasKeyPass = Boolean(flags["key-pass"]);
+    const keyPass = hasKeyPass ? flags["key-pass"] : (keyIsEncrypted ? (flags.pass || "") : "");
+    const archivePass = flags["archive-pass"] || (hasKeyPass || !keyIsEncrypted ? (flags.pass || "") : "");
+    let vk;
+    try {
+      vk = await treeMod.loadVaultKey(flags.key, {
+        passphrase: keyPass,
+        sigMode: flags["sig-mode"] || null,
+      });
+    } catch (err) {
+      if (keyIsEncrypted && !keyPass) {
+        throw makeVaultCliError(
+          "Passphrase required to unlock encrypted .bravefs-key: pass --key-pass <pass> (and --archive-pass or --pass to password-lock the exported archive)",
+          2
+        );
+      }
+      throw err;
+    }
     try {
       const res = await treeMod.exportSubtreeOffline(store, vk, {
         subtreePath: subtree,
         outPath: flags.out,
         format: flags.format || null,
-        passphrase: flags.pass || "",
+        passphrase: archivePass,
       });
       const summary = {
         ok: true,

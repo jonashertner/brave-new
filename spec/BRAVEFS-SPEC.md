@@ -52,8 +52,8 @@ From these seeds:
 ### 2.3 Key Wrapping, Paper Recovery Seed, and Shamir Split
 
 - **Password-Protected Key File (`.bravefs-key`):** When a passphrase is supplied, the key JSON (`"format": "BRAVEFS-KEY-1"`) containing `masterSeed` is sealed with `BNE2` (`offline: true`, `passphrase`, `Argon2id` RFC 9106 Profile 1 = 64 MiB default or Profile 2 = 256 MiB archival, `dualCipher: true`, `CMT-4`) and stored in a JSON wrapper with `"format": "BRAVEFS-KEY-ENC-1"`.
-- **Printable Paper Recovery Seed:** `BRAVEFS-SEED-V1-<Crockford-Base32(masterSeed || SHA-256("BRAVEFS-SEED-V1:" || masterSeed)[0..4])>` grouped in 4-character blocks separated by `-`. The 4-byte checksum detects transcription typos before key derivation.
-- **Threshold Recovery (`k`-of-`n`):** `masterSeed` may be split into checksummed `BNSHARE1-<k>of<n>-<idx>-...` shares using `protocol/shamir.mjs` over GF(256). Any `k - 1` shares reveal zero bits of `masterSeed`.
+- **Printable Paper Recovery Seed:** `BRAVEFS-SEED-V1-<Crockford-Base32(masterSeed || SHA-256("BRAVEFS-SEED-V1:" || masterSeed)[0..4])>` (default hybrid `Ed25519 + SLH-DSA-SHAKE-256f` mode) or `BRAVEFS-SEED-V1E-<Crockford-Base32(masterSeed || SHA-256("BRAVEFS-SEED-V1E:" || masterSeed)[0..4])>` (explicit classical `Ed25519`-only mode), grouped in 4-character blocks separated by `-`. The 4-byte domain-separated checksum detects transcription typos and preserves signature mode automatically before key derivation.
+- **Threshold Recovery (`k`-of-`n`):** `masterSeed` (32 bytes for hybrid mode, or 33-byte mode-tagged `0x45 || masterSeed` for explicit `Ed25519`-only mode) may be split into checksummed `BNSHARE1-<k>of<n>-<idx>-...` shares using `protocol/shamir.mjs` over GF(256). Any `k - 1` shares reveal zero bits of `masterSeed`.
 - **Self-Contained Offline Archives:** Any subtree exports to a standalone `.bravefs` archive (`BNE2` Flag `0x08` dual-cipher container with standalone Crockford unlock code or Argon2id passphrase) or optional `.pivault` archive (`PIVAULT2` 5-Family Sovereign PQ container), readable with zero store or network.
 
 ## 3. Encrypted Content-Addressed Objects (`BNE-OBJ`)

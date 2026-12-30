@@ -649,12 +649,12 @@ test("Service Worker site/sw.js NEVER caches /api/*, /s/*, /to/*, /p/*, /mcp; in
   assert.equal(await (await onlineResp).text(), "fresh-v1.0.0-html", "sw.js MUST serve fresh network response when online (Network-First)");
 
   const deletedCaches = [];
-  sandbox.caches.keys = async () => ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1", "brave-new-v2.0.0-r1", "brave-new-v2.0.1-r1"];
+  sandbox.caches.keys = async () => ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1", "brave-new-v2.0.0-r1", "brave-new-v2.0.1-r1", "brave-new-v2.0.2-r1"];
   sandbox.caches.delete = async (k) => { deletedCaches.push(k); return true; };
   let actP = null;
   listeners.activate({ waitUntil(p) { actP = p; } });
   await actP;
-  assert.deepEqual(deletedCaches, ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1", "brave-new-v2.0.0-r1"], "sw.js activate MUST purge legacy caches");
+  assert.deepEqual(deletedCaches, ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1", "brave-new-v2.0.0-r1", "brave-new-v2.0.1-r1"], "sw.js activate MUST purge legacy caches");
 });
 
 test("Deterministic SHA-256 integrity manifest matches every shipped asset on disk (47/47)", () => {

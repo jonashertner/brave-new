@@ -253,6 +253,32 @@ function sanitizeLabel(raw: string | null): string {
     .slice(0, 64);
 }
 
+function decodeLabelHeader(headers: Headers): string {
+  const raw = headers.get("x-brave-label");
+  if (!raw) return "";
+  const enc = (headers.get("x-brave-label-encoding") ?? "").trim().toLowerCase();
+  if (enc === "uri-utf8") {
+    try {
+      return sanitizeLabel(decodeURIComponent(raw));
+    } catch {
+      return sanitizeLabel(raw);
+    }
+  }
+  return sanitizeLabel(raw);
+}
+
+function encodeLabelResponseHeaders(label: string): Record<string, string> {
+  const clean = sanitizeLabel(label);
+  if (!clean) return { "X-Brave-Label": "" };
+  if (/[^\x20-\x7e]|%/.test(clean)) {
+    return {
+      "X-Brave-Label": encodeURIComponent(clean),
+      "X-Brave-Label-Encoding": "uri-utf8",
+    };
+  }
+  return { "X-Brave-Label": clean };
+}
+
 function matchesMagic(buf: Uint8Array, magic: number[]): boolean {
   if (buf.byteLength < magic.length) return false;
   for (let i = 0; i < magic.length; i++) {
@@ -783,8 +809,8 @@ async function handleCreateBlob(req: Request, url: URL, env: Env): Promise<Respo
     claimed: false,
   };
 
+  const stub = getBlobStub(id, env);
   try {
-    const stub = getBlobStub(id, env);
     const initRes = await stub.fetch("https://vault-blob.internal/init", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -794,7 +820,25 @@ async function handleCreateBlob(req: Request, url: URL, env: Env): Promise<Respo
       throw new Error(`Blob DO init failed (${initRes.status})`);
     }
   } catch (err) {
-    await env.VAULT_BLOBS.delete(r2Key).catch(() => {});
+    try {
+      await env.VAULT_BLOBS.delete(r2Key);
+    } catch (cleanupErr) {
+      console.error(
+        JSON.stringify({
+          event: "orphan_r2_cleanup_failed",
+          route: "/api/v1/blobs",
+          r2KeyPrefix: "v2/",
+          error: redactErrorMessage(cleanupErr),
+        })
+      );
+      await stub
+        .fetch("https://vault-blob.internal/orphan-cleanup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ r2Key }),
+        })
+        .catch(() => {});
+    }
     throw err;
   }
 
@@ -819,6 +863,8 @@ async function fetchBlobMeta(
   ctx: ExecutionContext
 ): Promise<{
   exists: boolean;
+  upstreamError?: boolean;
+  error?: string;
   id?: string;
   burnAfterRead?: boolean;
   expiresAt?: string;
@@ -828,8 +874,23 @@ async function fetchBlobMeta(
   remainingDownloads?: number;
 }> {
   const stub = getBlobStub(id, env);
-  const metaRes = await stub.fetch("https://vault-blob.internal/meta", { method: "GET" });
-  const data = (await metaRes.json()) as {
+  let metaRes: Response;
+  try {
+    metaRes = await stub.fetch("https://vault-blob.internal/meta", { method: "GET" });
+  } catch {
+    return { exists: false, upstreamError: true, error: "Metadata storage temporarily unavailable" };
+  }
+  if (metaRes.status === 404) {
+    const data = (await metaRes.json().catch(() => ({}))) as { expiredR2Key?: string };
+    if (typeof data.expiredR2Key === "string") {
+      ctx.waitUntil(env.VAULT_BLOBS.delete(data.expiredR2Key).catch(() => {}));
+    }
+    return { exists: false };
+  }
+  if (!metaRes.ok) {
+    return { exists: false, upstreamError: true, error: "Metadata storage temporarily unavailable" };
+  }
+  const data = (await metaRes.json().catch(() => null)) as {
     exists?: boolean;
     id?: string;
     burnAfterRead?: boolean;
@@ -838,13 +899,9 @@ async function fetchBlobMeta(
     ciphertextSha256?: string | null;
     maxDownloads?: number;
     remainingDownloads?: number;
-    expiredR2Key?: string;
-  };
-  if (metaRes.status === 404 || !data.exists) {
-    if (typeof data.expiredR2Key === "string") {
-      ctx.waitUntil(env.VAULT_BLOBS.delete(data.expiredR2Key).catch(() => {}));
-    }
-    return { exists: false };
+  } | null;
+  if (!data || !data.exists) {
+    return { exists: false, upstreamError: true, error: "Invalid metadata response from storage" };
   }
   return {
     exists: true,
@@ -866,6 +923,14 @@ async function handleBlobMeta(
   headOnly = false
 ): Promise<Response> {
   const meta = await fetchBlobMeta(id, env, ctx);
+  if (meta.upstreamError) {
+    return jsonNoStore(
+      { error: meta.error || "Metadata storage temporarily unavailable", safeToRetry: true },
+      503,
+      rlHeaders,
+      headOnly
+    );
+  }
   if (!meta.exists) {
     return jsonNoStore({ exists: false, error: "Not found" }, 404, rlHeaders, headOnly);
   }
@@ -1097,13 +1162,23 @@ async function handleDeleteBlob(
   if (delRes.status === 403 || !data.ok || !data.r2Key) {
     return jsonNoStore({ ok: false, error: data.error || "Invalid delete token" }, 403, rlHeaders);
   }
-  await env.VAULT_BLOBS.delete(data.r2Key);
-  ctx.waitUntil(
-    stub.fetch("https://vault-blob.internal/purge", { method: "POST" }).catch((err) =>
-      logCleanupFailure("/api/v1/blobs/:id", "do_purge_after_delete", err)
-    )
+  let cleanupQueued = false;
+  try {
+    await env.VAULT_BLOBS.delete(data.r2Key);
+    ctx.waitUntil(
+      stub.fetch("https://vault-blob.internal/purge", { method: "POST" }).catch((err) =>
+        logCleanupFailure("/api/v1/blobs/:id", "do_purge_after_delete", err)
+      )
+    );
+  } catch (err) {
+    cleanupQueued = true;
+    logCleanupFailure("/api/v1/blobs/:id", "delete_r2_deferred_to_alarm", err);
+  }
+  return jsonNoStore(
+    cleanupQueued ? { ok: true, burned: true, cleanupQueued: true } : { ok: true, burned: true },
+    200,
+    rlHeaders
   );
-  return jsonNoStore({ ok: true, burned: true }, 200, rlHeaders);
 }
 
 async function handleCreateP2p(req: Request, env: Env): Promise<Response> {
@@ -1320,7 +1395,7 @@ async function handleCreatePubkey(req: Request, env: Env): Promise<Response> {
   const prekeyTokenSha256 = await sha256Hex(prekeyToken);
   const rawSigner = (req.headers.get("x-brave-prekey-signer") ?? "").trim().toLowerCase();
   const prekeySignerPubHex = /^[0-9a-f]{64}$/.test(rawSigner) ? rawSigner : undefined;
-  const label = sanitizeLabel(req.headers.get("x-brave-label"));
+  const label = decodeLabelHeader(req.headers);
   const now = Date.now();
   const expiresAtMs = now + PUBKEY_TTL_SECONDS * 1000;
 
@@ -1340,8 +1415,8 @@ async function handleCreatePubkey(req: Request, env: Env): Promise<Response> {
     expiresAtMs,
   };
 
+  const stub = getPubkeyStub(id, env);
   try {
-    const stub = getPubkeyStub(id, env);
     const initRes = await stub.fetch("https://vault-pubkey.internal/init", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1351,7 +1426,25 @@ async function handleCreatePubkey(req: Request, env: Env): Promise<Response> {
       throw new Error(`Pubkey DO init failed (${initRes.status})`);
     }
   } catch (err) {
-    await env.VAULT_BLOBS.delete(r2Key).catch(() => {});
+    try {
+      await env.VAULT_BLOBS.delete(r2Key);
+    } catch (cleanupErr) {
+      console.error(
+        JSON.stringify({
+          event: "orphan_r2_cleanup_failed",
+          route: "/api/v1/pubkeys",
+          r2KeyPrefix: "pubkeys/",
+          error: redactErrorMessage(cleanupErr),
+        })
+      );
+      await stub
+        .fetch("https://vault-pubkey.internal/orphan-cleanup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ r2Key }),
+        })
+        .catch(() => {});
+    }
     throw err;
   }
 
@@ -1471,12 +1564,14 @@ async function handlePopPrekey(
 
 async function fetchPubkeyRecord(id: string, env: Env, ctx: ExecutionContext) {
   const stub = getPubkeyStub(id, env);
-  const metaRes = await stub.fetch("https://vault-pubkey.internal/meta", { method: "GET" });
-  const data = (await metaRes.json()) as Partial<PubkeyRecord> & {
-    exists?: boolean;
-    expiredR2Key?: string;
-  };
-  if (metaRes.status === 404 || !data.exists || !data.r2Key) {
+  let metaRes: Response;
+  try {
+    metaRes = await stub.fetch("https://vault-pubkey.internal/meta", { method: "GET" });
+  } catch {
+    return { exists: false as const, upstreamError: true as const, error: "Public key storage temporarily unavailable" };
+  }
+  if (metaRes.status === 404) {
+    const data = (await metaRes.json().catch(() => ({}))) as { expiredR2Key?: string };
     if (typeof data.expiredR2Key === "string") {
       ctx.waitUntil(
         env.VAULT_BLOBS.delete(data.expiredR2Key).catch((err) =>
@@ -1485,6 +1580,13 @@ async function fetchPubkeyRecord(id: string, env: Env, ctx: ExecutionContext) {
       );
     }
     return { exists: false as const };
+  }
+  if (!metaRes.ok) {
+    return { exists: false as const, upstreamError: true as const, error: "Public key storage temporarily unavailable" };
+  }
+  const data = (await metaRes.json().catch(() => null)) as (Partial<PubkeyRecord> & { exists?: boolean }) | null;
+  if (!data || !data.exists || !data.r2Key) {
+    return { exists: false as const, upstreamError: true as const, error: "Invalid public key metadata response" };
   }
   const obj = await env.VAULT_BLOBS.get(data.r2Key);
   if (!obj) return { exists: false as const };
@@ -1499,6 +1601,9 @@ async function handleGetPubkey(
   headOnly = false
 ): Promise<Response> {
   const res = await fetchPubkeyRecord(id, env, ctx);
+  if ("upstreamError" in res && res.upstreamError) {
+    return jsonNoStore({ error: res.error, safeToRetry: true }, 503, rlHeaders, headOnly);
+  }
   if (!res.exists) {
     return jsonNoStore({ error: "Public key not found" }, 404, rlHeaders, headOnly);
   }
@@ -1516,7 +1621,7 @@ async function handleGetPubkey(
         ...NO_INDEX_HEADER,
         ...rlHeaders,
         "X-Brave-Pub-Sha256": res.data.pubSha256 ?? "",
-        "X-Brave-Label": res.data.label ?? "",
+        ...encodeLabelResponseHeaders(res.data.label ?? ""),
         "X-Brave-Expires-At": res.data.expiresAt ?? "",
         ...(res.data.prekeySignerPubHex ? { "X-Brave-Prekey-Signer": res.data.prekeySignerPubHex } : {}),
         ...(typeof (res.data as { prekeysRemaining?: number }).prekeysRemaining === "number"
@@ -1633,6 +1738,9 @@ export default {
           checkEnvelope: (id) => fetchBlobMeta(id, env, ctx),
           getRecipientPubkey: async (id) => {
             const pk = await fetchPubkeyRecord(id, env, ctx);
+            if ("upstreamError" in pk && pk.upstreamError) {
+              return { exists: false, upstreamError: true, error: pk.error };
+            }
             if (!pk.exists) return { exists: false };
             const bytes = new Uint8Array(await pk.obj.arrayBuffer());
             return {

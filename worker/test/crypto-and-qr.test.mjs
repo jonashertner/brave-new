@@ -620,7 +620,8 @@ test("sanitizeFilename & unpackEnvelope neutralize path traversal, control/BiDi 
   assert.equal(sanitizeFilename("..\\..\\Windows\\System32\\evil.bat"), "evil.bat");
   assert.equal(sanitizeFilename("../../../"), "file.bin");
   assert.equal(sanitizeFilename("foo/bar/.."), "file.bin");
-  assert.equal(sanitizeFilename(".bashrc"), "bashrc");
+  assert.equal(sanitizeFilename(".bashrc"), ".bashrc");
+  assert.equal(sanitizeFilename(".env"), ".env");
   assert.equal(sanitizeFilename("..env"), "env");
   assert.equal(sanitizeFilename("..."), "file.bin");
   assert.equal(sanitizeFilename("invoice\u202egnp.exe"), "invoicegnp.exe");
@@ -638,7 +639,7 @@ test("sanitizeFilename & unpackEnvelope neutralize path traversal, control/BiDi 
     files: [{ name: "../../etc/.shadow\u202e.txt", type: "text/plain", bytes: ENC.encode("x") }],
   });
   const unpacked = unpackEnvelope(packed);
-  assert.equal(unpacked.files[0].name, "shadow.txt");
+  assert.equal(unpacked.files[0].name, ".shadow.txt");
 });
 
 test("Inline image preview strictly blocks SVG & spoofed MIME types and allows only verified raster formats", () => {

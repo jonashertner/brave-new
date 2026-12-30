@@ -12,7 +12,7 @@ test("Signed metadata survives safe export names and repeated basenames", async 
   const data = {note:"Test",files};
   const auth = await signEnvelopeAuth(data, identity);
   const result = unpackEnvelope(packEnvelope({...data,auth}));
-  assert.deepEqual(result.files.map(f=>f.name),["env","Agenda_Date.txt","report.txt","report.txt"]);
+  assert.deepEqual(result.files.map(f=>f.name),[".env","Agenda_Date.txt","report.txt","report.txt"]);
   assert.equal((await verifyEnvelopeAuth(result)).verified,true);
   result.files[0].name = "other";
   await assert.rejects(verifyEnvelopeAuth(result));

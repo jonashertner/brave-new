@@ -20,16 +20,16 @@ const syncMeta=()=>{const dk=st.theme==="dark"||st.sealed,mc=D.querySelector('me
 const setTheme=t=>{st.theme=t==="dark"?"dark":"light";t==="dark"?R.dataset.theme="dark":delete R.dataset.theme;syncMeta();};
 const setSealed=f=>{st.sealed=Boolean(f);st.sealed?R.dataset.sealed="true":delete R.dataset.sealed;hd("hero-copy",st.sealed);syncMeta();};
 st.setSealed=f=>setSealed(f&&st.room==="send");
-try{setTheme(sessionStorage.getItem("brave-theme")==="dark"?"dark":"light");}catch{setTheme("light");}
+try{setTheme(sessionStorage.getItem("brave-theme"));}catch{setTheme("light");}
 on("theme-toggle","click",()=>{const n=st.theme==="dark"?"light":"dark";setTheme(n);try{sessionStorage.setItem("brave-theme",n);}catch{}});
 const sw=navigator.serviceWorker;if(sw){const hc=Boolean(sw.controller);let rl=0;ev(sw,"controllerchange",()=>{if(hc&&!rl&&!loading&&onPad()&&!noteEl.value&&!st.files.length&&!pi.value&&!st.signEnabled&&!busy&&!st.openCleanup&&!st.openId&&!st.recvCtrl&&!st.filesCtrl){rl=1;location.reload();}});sw.register("/sw.js").then(r=>r?.update?.().catch(()=>{})).catch(()=>{});sw.ready?.then(()=>{st.pwaReady=true;}).catch(()=>{});}
 won("beforeinstallprompt",e=>{e.preventDefault();st.pwa=e;});won("appinstalled",()=>{st.pwa=null;});
 const syncOn=()=>{if(navigator.onLine===false&&st.mode!=="offline"&&ss.hidden)setMode("offline");};
 won("offline",syncOn);won("online",syncOn);
 const setView=v=>{loadV();st.room=v;R.dataset.room=v;setSealed(v==="send"&&!ss.hidden);for(const k of RMS)hd(`view-${k}`,k!==v);for(const b of D.querySelectorAll("[role='tab'][data-room-tab]")){const a=b.dataset.roomTab===v;tg(b,"is-on",a);sa(b,"selected",a);}syncMeta();};
-const smn=()=>D.querySelector(".stage-main"),closeMenu=()=>{if(burnMu&&!burnMu.hidden){burnMu.hidden=true;burnMu.classList.remove("is-up");smn()?.classList?.remove("has-open-menu");sa(burnTr,"expanded",false);}};
+const smn=()=>D.querySelector(".stage-main"),closeMenu=()=>{if(burnMu&&!burnMu.hidden){burnMu.hidden=true;burnMu.classList.remove("is-up");smn()?.classList.remove("has-open-menu");sa(burnTr,"expanded",false);}};
 const menuOpts=()=>[...(burnMu?.querySelectorAll(".burn-opt")||[])];
-const openMenu=idx=>{if(!burnMu)return;burnMu.hidden=false;smn()?.classList?.add("has-open-menu");sa(burnTr,"expanded",true);const r=burnTr?.getBoundingClientRect?.();if(r&&typeof innerHeight==="number"){const b=innerHeight-(innerWidth<=640?96:48)-r.bottom;tg(burnMu,"is-up",b<(burnMu.offsetHeight||152)&&r.top>b);}const os=menuOpts();os[typeof idx==="number"?idx:Math.max(0,os.findIndex(o=>o.classList.contains("is-on")))]?.focus();};
+const openMenu=idx=>{if(!burnMu)return;burnMu.hidden=false;smn()?.classList.add("has-open-menu");sa(burnTr,"expanded",true);const r=burnTr?.getBoundingClientRect?.();if(r&&typeof innerHeight==="number"){const b=innerHeight-(innerWidth<=640?96:48)-r.bottom;tg(burnMu,"is-up",b<(burnMu.offsetHeight||152)&&r.top>b);}const os=menuOpts();os[typeof idx==="number"?idx:Math.max(0,os.findIndex(o=>o.classList.contains("is-on")))]?.focus();};
 const setMode=m=>{if(!MD.includes(m))return;st.mode=m;tx("burn-label",BL[m]||BL.burn);if(burnTr)burnTr.dataset.braveMode=m;for(const o of menuOpts()){const a=o.dataset.mode===m;tg(o,"is-on",a);sa(o,"selected",a);}checkCap();};
 on("burn-trigger","click",e=>{e.stopPropagation();burnMu.hidden?openMenu():closeMenu();});
 on("burn-trigger","keydown",e=>{if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();openMenu(e.key==="ArrowUp"?menuOpts().length-1:undefined);}});
@@ -46,9 +46,10 @@ on("adv-toggle","click",()=>{const o=$("adv-row").hidden;hd("adv-row",!o);tg($("
 on("sign-toggle","change",async e=>{st.signEnabled=e.target.checked;if(st.signEnabled){st.p2p=false;if(ptg)ptg.checked=false;}checkCap();if(st.signEnabled){try{await ensureSigner(false);}catch(ex){e.target.checked=st.signEnabled=false;checkCap();err(ex.message);}}else si.hidden=true;});
 on("p2p-toggle","change",e=>{st.p2p=e.target.checked;if(st.p2p){st.signEnabled=false;if(sg)sg.checked=false;si.hidden=true;}checkCap();});
 on("sign-rotate","click",()=>ensureSigner(true).catch(ex=>err(ex.message)));
+const totalSz=()=>ENC.encode(noteEl.value).byteLength+st.files.reduce((a,f)=>a+fsz(f),0);
 function checkCap(){
-const nf=st.files.length,tot=ENC.encode(noteEl.value).byteLength+st.files.reduce((a,f)=>a+fsz(f),0),hp=pi.value.length>0;
-pt.classList.toggle("has-value",hp);tx("pass-lbl",hp?"Passphrase set":"Passphrase");
+const nf=st.files.length,tot=totalSz(),hp=pi.value.length>0;
+tg(pt,"has-value",hp);tx("pass-lbl",hp?"Passphrase set":"Passphrase");
 hd("pass-clear",!hp);hd("pass-rm-inline",!hp||!$("pass-row").hidden);
 tx("size-meter",tot?`${fmt(tot)}${nf?` · ${nf} file${nf>1?"s":""}`:""}`:"");
 st.autoP2p=st.mode!=="offline"&&tot>MAX;
@@ -59,19 +60,20 @@ tx("send-decision",st.mode==="offline"?`Saved on your device as .html. Nothing i
 tx("seam-dest","Encrypted in browser · "+(st.mode==="offline"?"Local .html only":p?"Direct transfer":`Hosted (${st.mode==="burn"?"1 open":BL[st.mode]})`));
 syncLock();hideFb();
 }
-const wipeSend=()=>{st.senderCleanup?.();st.senderCleanup=null;st.files.forEach(f=>{if(f.bytes instanceof Uint8Array)f.bytes.fill(0);f.file=null;});st.files=[];if(st.last){for(const k of["ciphertext","keyBytes","rawPlain"])st.last[k]?.fill(0);st.last=null;}};
+const wipeSend=()=>{st.senderCleanup?.();st.senderCleanup=null;for(const f of st.files){if(f.bytes instanceof Uint8Array)f.bytes.fill(0);f.file=null;}st.files=[];if(st.last){for(const k of["ciphertext","keyBytes","rawPlain"])st.last[k]?.fill(0);st.last=null;}};
 const closeDlgs=()=>{for(const i of["wire-proof-dialog","qr-dialog","about-dialog"])if($(i)?.open)try{$(i).close();}catch{}tx("wire-proof-body","");tx("qr-dialog-svg","");};
+const rstPass=()=>{pi.value="";pi.type="password";pr.textContent="Show";};
 function resetToSend(o={}){
 gen++;try{sealAc?.abort();}catch{}sealAc=null;busy=cs.inert=false;loading=0;
 wipeSend();closeDlgs();closeMenu();setSealed(false);if(location.pathname!=="/"||location.hash||location.search)history.pushState(null,"","/");
-noteEl.value="";noteEl.rows=5;pi.value="";pi.type="password";pr.textContent="Show";
+noteEl.value="";noteEl.rows=5;rstPass();
 hd("pass-row",true);pt.classList.remove("is-on","has-value");sa(pt,"expanded",false);setKdf(1);
 st.p2p=st.autoP2p=false;if(ptg)ptg.checked=false;
 if(!o.keepSign){st.signEnabled=false;st.senderIdentity=null;if(sg)sg.checked=false;if(si)si.hidden=true;tx("sign-words","");}
 syncAdv();ss.hidden=true;ss.replaceChildren();st.sealedWired=false;cs.hidden=false;if(!o.keepMode&&st.mode==="offline")st.mode="burn";
 err("");hideFb();tx("file-chips","");hd("file-chips",true);setMode(st.mode);setView("send");if(fine())noteEl.focus();
 }
-function disposeAll(){dropOpen();dropRecv();try{st.filesCtrl?.dispose?.();}catch{}st.filesCtrl=null;$("open-mount")?.replaceChildren();$("receive-mount")?.replaceChildren();$("files-mount")?.replaceChildren();st.mode="burn";resetToSend();}
+function disposeAll(){dropOpen();dropRecv();try{st.filesCtrl?.dispose?.();}catch{}st.filesCtrl=null;for(const i of["open","receive","files"])$(i+"-mount")?.replaceChildren();st.mode="burn";resetToSend();}
 won("pagehide",disposeAll);st.onNewDrop=()=>resetToSend({keepSign:true});
 const goHome=()=>location.pathname!=="/"&&history.pushState(null,"","/"),clearOpen=()=>{st.openCleanup=st.openId=null;},toSend=()=>goRoom("send"),reopenHub=()=>{dropOpen();ldR("open");};
 const ldR=(k,x={})=>{setView(k==="drop"||k==="p2p"?"open":k);const g=gen;return flow().then(m=>m.loadRoomView(k,{$,st,setView,goHome,dropOpen,dropRecv,clearOpen,toSend,reopenHub,openReceive:(id=null,fo=false,fs=false)=>ldR("receive",{id,focusOpen:fo,focusSend:fs}),openP2p:id=>ldR("p2p",{id}),openVerify:()=>ldR("verify"),openHub:(f=null)=>ldR("open",{file:f}),openFiles:(o={})=>ldR("files",o),isStale:()=>g!==gen,...x}));};
@@ -82,7 +84,7 @@ for(const b of D.querySelectorAll("[data-room-tab]"))ev(b,"click",()=>goRoom(b.d
 const drawChips=m=>m.renderFileChips($,st,{isLocked:()=>busy||loading>0,onChange:checkCap});
 const addFiles=(l,ns=null)=>(busy||!l?.length)?Promise.resolve():withLoad(async()=>{
 const g=gen;try{
-const m=await flow(),tot=ENC.encode(noteEl.value).byteLength+st.files.reduce((a,f)=>a+fsz(f),0),batch=await m.readFileBatch(l,ns,tot,MAX);
+const m=await flow(),batch=await m.readFileBatch(l,ns,totalSz(),MAX);
 if(g!==gen){batch.forEach(x=>x.bytes?.fill(0));return;}
 st.files.push(...batch);err("");drawChips(m);checkCap();
 }catch(e){if(g===gen){err(e?.message||"Could not read files.");flow().then(drawChips).catch(()=>{});checkCap();}}
@@ -95,7 +97,7 @@ won("dragenter",e=>{if(onPad()&&e.dataTransfer?.types?.includes("Files")){e.prev
 won("dragover",e=>{if(onPad()&&(st.drag>0||e.dataTransfer?.types?.includes("Files")))e.preventDefault();});
 won("dragleave",()=>{if(st.drag>0&&--st.drag===0){setDrag(false);checkCap();}});
 won("drop",async e=>{if(!st.drag&&st.room!=="send")return;e.preventDefault();st.drag=0;setDrag(false);if(!onPad()||busy)return;await withLoad(async()=>{const g=gen;try{const r=await(await flow()).readDroppedItems(e.dataTransfer);if(g===gen&&r.files.length)await addFiles(r.files,r.names);}catch(ex){if(g===gen)err(ex?.message||"Could not read drop.");}});});
-const clearPass=()=>{pi.value="";pi.type="password";pr.textContent="Show";upEnt();checkCap();};
+const clearPass=()=>{rstPass();upEnt();checkCap();};
 on("pass-clear","click",clearPass);on("pass-rm-inline","click",clearPass);
 on("pass-toggle","click",()=>{const o=$("pass-row").hidden;hd("pass-row",!o);tg(pt,"is-on",o);sa(pt,"expanded",o);if(o){pi.focus();upEnt();}else{pi.type="password";pr.textContent="Show";}checkCap();});
 on("pass-input","input",()=>{checkCap();upEnt();});on("pass-input","keydown",e=>{if(e.key==="Enter"&&!e.metaKey&&!e.ctrlKey){e.preventDefault();handleSeal();}});
@@ -115,20 +117,19 @@ catch(e){const m=e?.message||"Could not seal drop.";if(!isStale())err(m);return{
 }
 on("seal-btn","click",()=>handleSeal());on("offline-seal-btn","click",()=>handleSeal("offline"));
 ev(D,"keydown",e=>{
-if(e.key==="Escape"&&burnMu&&!burnMu.hidden){closeMenu();burnTr?.focus();return;}
-if((e.metaKey||e.ctrlKey)&&e.key==="Enter"&&onPad()){e.preventDefault();handleSeal();return;}
+const k=e.key,mod=e.metaKey||e.ctrlKey;
+if(k==="Escape"&&burnMu&&!burnMu.hidden){closeMenu();burnTr?.focus();return;}
+if(mod&&k==="Enter"&&onPad()){e.preventDefault();handleSeal();return;}
 const t=e.target,ty=t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT"||t.isContentEditable);
-if(ty||e.metaKey||e.ctrlKey||e.altKey||D.querySelector("dialog[open]"))return;
-if(e.key>="1"&&e.key<="6"){e.preventDefault();goRoom(RMS[Number(e.key)-1]);}
-else if(t?.matches?.('[role="tab"]')&&(e.key==="ArrowLeft"||e.key==="ArrowRight")){const tabs=[...((t.closest?.('[role="tablist"]')||t.parentNode)?.querySelectorAll('[role="tab"]')||[])];if(tabs.length>1){e.preventDefault();const b=tabs[(tabs.indexOf(t)+(e.key==="ArrowRight"?1:-1)+tabs.length)%tabs.length];b.click();b.focus();}}
+if(ty||mod||e.altKey||D.querySelector("dialog[open]"))return;
+if(k>="1"&&k<="6"){e.preventDefault();goRoom(RMS[Number(k)-1]);}
+else if(t?.matches?.('[role="tab"]')&&(k==="ArrowLeft"||k==="ArrowRight")){const tabs=[...((t.closest?.('[role="tablist"]')||t.parentNode)?.querySelectorAll('[role="tab"]')||[])];if(tabs.length>1){e.preventDefault();const b=tabs[(tabs.indexOf(t)+(k==="ArrowRight"?1:-1)+tabs.length)%tabs.length];b.click();b.focus();}}
 });
 if(navigator.modelContext?.registerTool)ag().then(m=>m.registerWebMcp({$,st,noteEl,resetToSend,disposeAll,setMode,checkCap,handleSeal})).catch(()=>{});
 window.launchQueue?.setConsumer?.(async lp=>{const h=lp?.files?.[0];if(h)try{const f=await h.getFile();if(/\.bravefs$/i.test(f.name))await ldR("files",{archiveFile:f});else await ldR("open",{file:f});}catch{}});
 async function route(){
-const p=location.pathname,ms=/^\/s\/([A-Za-z0-9_-]{12,64})\/?$/.exec(p),mt=/^\/to\/([A-Za-z0-9_-]{12,64})\/?$/.exec(p),mp=/^\/p\/([A-Za-z0-9_-]{12,64})\/?$/.exec(p);
-if(ms){await ldR("drop",{id:ms[1]});return;}
-if(mt){await ldR("receive",{id:mt[1]});return;}
-if(mp){await ldR("p2p",{id:mp[1]});return;}
+const p=location.pathname,rx=/^\/(s|to|p)\/([A-Za-z0-9_-]{12,64})\/?$/.exec(p);
+if(rx){await ldR(rx[1]==="s"?"drop":rx[1]==="to"?"receive":"p2p",{id:rx[2]});return;}
 setView("send");setMode(st.mode);syncOn();if(location.search.includes("shared="))await(await flow()).consumeShared({$,st,noteEl,renderChips:()=>flow().then(drawChips),checkCap,err});
 }
 won("popstate",route);route();

@@ -3,6 +3,9 @@ import type { Env, OneTimePrekeyRecord, PubkeyRecord } from "./env.ts";
 const STATE_KEY = "pubkey";
 const PREKEY_IDS_KEY = "prekey_ids";
 const PREKEY_PREFIX = "prekey:";
+const SPENT_PREKEY_PREFIX = "spent_prekey:";
+const ORPHAN_KEY = "orphan_r2_key";
+const RETRY_ALARM_MS = 15 * 60 * 1000;
 const LOWER_HEX64_RE = /^[0-9a-f]{64}$/;
 const PREKEY_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const MAX_PREKEYS = 32;
@@ -153,7 +156,8 @@ export class VaultDropBoxDO implements DurableObject {
         const nextIds = [...existingIds];
         for (const rec of cleanList) {
           if (nextIds.length >= MAX_PREKEYS) break;
-          if (!existingSet.has(rec.prekeyId)) {
+          const alreadySpent = Boolean(await txn.get(`${SPENT_PREKEY_PREFIX}${rec.prekeyId}`));
+          if (!existingSet.has(rec.prekeyId) && !alreadySpent) {
             existingSet.add(rec.prekeyId);
             nextIds.push(rec.prekeyId);
             await txn.put(`${PREKEY_PREFIX}${rec.prekeyId}`, rec);
@@ -182,6 +186,7 @@ export class VaultDropBoxDO implements DurableObject {
           const popped = await txn.get<OneTimePrekeyRecord>(`${PREKEY_PREFIX}${nextId}`);
           await txn.delete(`${PREKEY_PREFIX}${nextId}`);
           if (popped) {
+            await txn.put(`${SPENT_PREKEY_PREFIX}${popped.prekeyId}`, 1);
             await txn.put(PREKEY_IDS_KEY, ids);
             return {
               status: 200,
@@ -202,17 +207,57 @@ export class VaultDropBoxDO implements DurableObject {
       return Response.json(outcome.body, { status: outcome.status });
     }
 
+    // Register an orphaned R2 pubkey object for guaranteed alarm-backed cleanup after failed /init + rollback
+    if (method === "POST" && pathname === "/orphan-cleanup") {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return Response.json({ ok: false, error: "Malformed JSON" }, { status: 400 });
+      }
+      const r2Key =
+        typeof body === "object" && body !== null && typeof (body as Record<string, unknown>).r2Key === "string"
+          ? ((body as Record<string, unknown>).r2Key as string)
+          : "";
+      if (!r2Key.startsWith("pubkeys/") || r2Key.length > 128) {
+        return Response.json({ ok: false, error: "Invalid orphan r2Key" }, { status: 400 });
+      }
+      await this.ctx.storage.transaction(async (txn) => {
+        const existing = await txn.get<PubkeyRecord>(STATE_KEY);
+        if (existing) return;
+        await txn.put(ORPHAN_KEY, r2Key);
+        await txn.setAlarm(Date.now() + 5 * 60 * 1000);
+      });
+      return Response.json({ ok: true }, { status: 200 });
+    }
+
     return Response.json({ error: "Not found" }, { status: 404 });
   }
 
   async alarm(): Promise<void> {
+    const orphanR2Key = await this.ctx.storage.get<string>(ORPHAN_KEY);
     const state = await this.ctx.storage.get<PubkeyRecord>(STATE_KEY);
-    if (!state) return;
+    if (!state) {
+      if (!orphanR2Key) return;
+      try {
+        await this.env.VAULT_BLOBS.delete(orphanR2Key);
+      } catch {
+        await this.ctx.storage.setAlarm(Date.now() + RETRY_ALARM_MS);
+        return;
+      }
+      await this.ctx.storage.deleteAll();
+      return;
+    }
     if (Date.now() < state.expiresAtMs) {
       await this.ctx.storage.setAlarm(state.expiresAtMs);
       return;
     }
-    await this.env.VAULT_BLOBS.delete(state.r2Key);
+    try {
+      await this.env.VAULT_BLOBS.delete(state.r2Key);
+    } catch {
+      await this.ctx.storage.setAlarm(Date.now() + RETRY_ALARM_MS);
+      return;
+    }
     await this.ctx.storage.deleteAll();
   }
 }

@@ -70,7 +70,10 @@ function extractRevocationState(meta) {
       }
     }
   }
-  return { revokedLeaseIds, revokedSubtrees };
+  const discardedProposalIds = Array.isArray(meta?.discardedProposalIds)
+    ? [...new Set(meta.discardedProposalIds.filter((x) => typeof x === "string" && HEX64_RE.test(x)))].sort()
+    : [];
+  return { revokedLeaseIds, revokedSubtrees, discardedProposalIds };
 }
 
 function isLeaseRevokedByMeta(meta, leaseAuth) {
@@ -80,7 +83,13 @@ function isLeaseRevokedByMeta(meta, leaseAuth) {
   const scope = normalizeVaultPath(leaseAuth.subtreePath);
   const issuedAtMs = Number(leaseAuth.issuedAtMs || 0);
   for (const [revPath, revMs] of Object.entries(rev.revokedSubtrees)) {
-    if (revPath === "/" || scope === revPath || scope.startsWith(revPath + "/")) {
+    if (
+      revPath === "/" ||
+      scope === "/" ||
+      scope === revPath ||
+      scope.startsWith(revPath + "/") ||
+      revPath.startsWith(scope + "/")
+    ) {
       if (issuedAtMs <= revMs) return true;
     }
   }
@@ -94,16 +103,28 @@ function collectAncestorDirs(vaultPath, outSet) {
   }
 }
 
+function buildBoundedSuffixedName(base, suffix, maxLen = 255) {
+  const dot = base.lastIndexOf(".");
+  const rawExt = dot > 0 ? base.slice(dot) : "";
+  const ext = rawExt.length > 0 && rawExt.length <= 32 && suffix.length + rawExt.length < maxLen ? rawExt : "";
+  const rawStem = ext ? base.slice(0, dot) : base;
+  const maxStem = Math.max(1, maxLen - suffix.length - ext.length);
+  let stem = "";
+  for (const ch of Array.from(rawStem)) {
+    if (stem.length + ch.length > maxStem) break;
+    stem += ch;
+  }
+  if (!stem) stem = "f";
+  return `${stem}${suffix}${ext}`;
+}
+
 function allocateProposalConflictPath(originalPath, shortId, occupiedFiles, allPaths, occupiedDirs) {
   const dir = dirnamePosix(originalPath);
   const base = basenamePosix(originalPath);
-  const dot = base.lastIndexOf(".");
-  const stem = dot > 0 ? base.slice(0, dot) : base;
-  const ext = dot > 0 ? base.slice(dot) : "";
   let counter = 1;
   while (true) {
-    const suffix = counter === 1 ? shortId : `${shortId}-${counter}`;
-    const name = `${stem}.proposal-${suffix}${ext}`;
+    const suffix = counter === 1 ? `.proposal-${shortId}` : `.proposal-${shortId}-${counter}`;
+    const name = buildBoundedSuffixedName(base, suffix, 255);
     const cand = dir === "/" ? `/${name}` : `${dir}/${name}`;
     if (!occupiedFiles.has(cand) && !allPaths.has(cand) && !occupiedDirs.has(cand)) {
       return cand;
@@ -317,11 +338,10 @@ export function normalizeVaultPath(rawPath) {
   if (rawInput.includes("\0") || /[\x00-\x1f\x7f]/.test(rawInput) || BIDI_CONTROL_RE.test(rawInput) || rawInput.includes("\\")) {
     throw new Error("Invalid path: control character or backslash forbidden");
   }
-  const raw = rawInput.trim();
-  if (!raw || raw === "/") return "/";
-  if (raw.length > MAX_VAULT_PATH_LEN) throw new Error(`Path exceeds ${MAX_VAULT_PATH_LEN} characters`);
-  if (raw.includes("//")) throw new Error("Invalid path: double slash forbidden");
-  const trimmed = raw.replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!rawInput || rawInput === "/") return "/";
+  if (rawInput.length > MAX_VAULT_PATH_LEN) throw new Error(`Path exceeds ${MAX_VAULT_PATH_LEN} characters`);
+  if (rawInput.includes("//")) throw new Error("Invalid path: double slash forbidden");
+  const trimmed = rawInput.replace(/^\/+/, "").replace(/\/+$/, "");
   if (!trimmed) return "/";
   const segs = trimmed.split("/");
   if (segs.length > MAX_VAULT_PATH_DEPTH) throw new Error(`Path exceeds maximum depth (${MAX_VAULT_PATH_DEPTH})`);
@@ -602,14 +622,31 @@ export async function generateVaultKey({ label = "", passphrase = "", argon2Prof
 }
 
 export async function splitVaultKeyShares(vaultKey, k = 2, n = 3) {
-  return shamir.splitSecret(vaultKey.masterSeed, k, n);
+  const payload = vaultKey.sigMode === "ed25519"
+    ? concatBytes(new Uint8Array([0x45]), vaultKey.masterSeed)
+    : vaultKey.masterSeed;
+  try {
+    return await shamir.splitSecret(payload, k, n);
+  } finally {
+    if (payload !== vaultKey.masterSeed) payload.fill(0);
+  }
 }
 
-export async function recoverVaultKeyFromShares(shares, { label = "", sigMode = "hybrid" } = {}) {
+export async function recoverVaultKeyFromShares(shares, { label = "", sigMode = null } = {}) {
   const { secret, threshold, total } = await shamir.combineShares(shares);
   try {
-    if (secret.byteLength !== 32) throw new Error(`Recovered key must be 32 bytes (got ${secret.byteLength})`);
-    const vaultKey = await deriveVaultIdentityFromSeed(secret, { label, sigMode });
+    let rawSeed;
+    let detectedMode = "hybrid";
+    if (secret.byteLength === 33 && secret[0] === 0x45) {
+      rawSeed = secret.subarray(1, 33);
+      detectedMode = "ed25519";
+    } else if (secret.byteLength === 32) {
+      rawSeed = secret;
+      detectedMode = "hybrid";
+    } else {
+      throw new Error(`Recovered key must be 32 bytes (got ${secret.byteLength})`);
+    }
+    const vaultKey = await deriveVaultIdentityFromSeed(rawSeed, { label, sigMode: sigMode || detectedMode });
     return { vaultKey, threshold, total };
   } finally {
     secret.fill(0);
@@ -629,9 +666,8 @@ export async function loadVaultKey(keyTextOrBytes, { passphrase = "", sigMode = 
   if (keyTextOrBytes && typeof keyTextOrBytes === "object" && keyTextOrBytes.kind === "vault-owner") {
     return keyTextOrBytes;
   }
-  const effectiveSeedSigMode = sigMode || "hybrid";
   if (Array.isArray(keyTextOrBytes)) {
-    return (await recoverVaultKeyFromShares(keyTextOrBytes, { sigMode: effectiveSeedSigMode })).vaultKey;
+    return (await recoverVaultKeyFromShares(keyTextOrBytes, { sigMode })).vaultKey;
   }
   const text = (keyTextOrBytes instanceof Uint8Array ? DEC.decode(keyTextOrBytes) : String(keyTextOrBytes || "")).trim();
   if (!text) throw new Error("Provide a .bravefs-key file or BRAVEFS-SEED-V1 recovery seed");
@@ -943,7 +979,7 @@ export async function deriveLeaseProposalKey(vaultMetaKey, leaseId, vaultId) {
 export async function createCommitSnapshot(
   store,
   vaultKey,
-  { rootObjId, rootDirWriteKey, parentSnapIds = [], seq = 0, deviceId = "browser", authorNote = "", timestamp = new Date().toISOString(), sigMode = null, revokedLeaseIds = null, revokedSubtrees = null }
+  { rootObjId, rootDirWriteKey, parentSnapIds = [], seq = 0, deviceId = "browser", authorNote = "", timestamp = new Date().toISOString(), sigMode = null, revokedLeaseIds = null, revokedSubtrees = null, discardedProposalIds = null }
 ) {
   const mode = sigMode || vaultKey.sigMode || "hybrid";
   const dk = await deriveDirKeys(rootDirWriteKey, vaultKey.vaultId);
@@ -959,6 +995,9 @@ export async function createCommitSnapshot(
         if (typeof k === "string" && k.startsWith("/") && Number.isFinite(ts) && ts > 0) cleanRevSub[k] = ts;
       }
     }
+    const cleanDiscarded = Array.isArray(discardedProposalIds)
+      ? [...new Set(discardedProposalIds.filter((x) => typeof x === "string" && HEX64_RE.test(x)))].sort()
+      : [];
     const metaPayload = {
       v: 1,
       vaultId: vaultKey.vaultId,
@@ -968,6 +1007,7 @@ export async function createCommitSnapshot(
       rootDirWriteKeyHex: dk.dirWriteKeyHex,
       ...(cleanRevIds.length ? { revokedLeaseIds: cleanRevIds } : {}),
       ...(Object.keys(cleanRevSub).length ? { revokedSubtrees: cleanRevSub } : {}),
+      ...(cleanDiscarded.length ? { discardedProposalIds: cleanDiscarded } : {}),
     };
     const metaObj = await sealObject(OBJ_KIND_SNAP_META, ENC.encode(canonicalJson(metaPayload)), vaultKey.vaultMetaKey);
     await store.putObj(metaObj.objId, metaObj.ciphertext);
@@ -1472,17 +1512,19 @@ async function resolveDirWithWriteCap(store, rootObjId, rootWriteKeyHex, targetP
 }
 
 async function resolveAuthRoot(store, authContext, requestedPath = "/", nowMs = Date.now()) {
-  const normReq = normalizeVaultPath(requestedPath);
+  const rawReq = requestedPath === undefined || requestedPath === null ? "/" : String(requestedPath);
+  const normReq = normalizeVaultPath(rawReq);
+  const isAbs = rawReq.startsWith("/");
   if (authContext?.kind === "lease") {
     authContext.assertNotExpired(nowMs);
     const scope = normalizeVaultPath(authContext.subtreePath);
     let relPath;
-    if (normReq === "/" || normReq === scope) relPath = "/";
+    if (rawReq === "" || normReq === "/") relPath = "/";
+    else if (!isAbs) relPath = normReq;
     else if (scope === "/") relPath = normReq;
+    else if (normReq === scope) relPath = "/";
     else if (normReq.startsWith(scope + "/")) relPath = normReq.slice(scope.length);
-    else if (String(requestedPath || "").trim().startsWith("/")) {
-      throw new Error(`Access denied: path ${normReq} is outside leased folder ${scope}`);
-    } else relPath = normReq;
+    else throw new Error(`Access denied: path ${normReq} is outside leased folder ${scope}`);
     return {
       isLease: true,
       vaultId: authContext.vaultId,
@@ -1653,13 +1695,26 @@ function getTreeNodeAt(rootNode, segs) {
   return cur;
 }
 
-export async function applyMutationListToTree(store, rootNode, mutations) {
+function subtreeDepth(node) {
+  if (!node || node.kind !== "dir" || node.children.size === 0) return 0;
+  let maxChild = 0;
+  for (const ch of node.children.values()) {
+    const d = 1 + subtreeDepth(ch);
+    if (d > maxChild) maxChild = d;
+  }
+  return maxChild;
+}
+
+export async function applyMutationListToTree(store, rootNode, mutations, { baseDepth = 0 } = {}) {
   const summary = [];
   for (const m of mutations) {
     if (m.op === "put") {
       const norm = normalizeVaultPath(m.path);
       const segs = splitVaultPath(norm);
       if (segs.length === 0) throw new Error("Cannot write file at root /");
+      if (baseDepth + segs.length > MAX_VAULT_PATH_DEPTH) {
+        throw new Error(`Path exceeds maximum depth (${MAX_VAULT_PATH_DEPTH})`);
+      }
       const parent = ensureParentDirNode(rootNode, segs, true);
       const name = segs[segs.length - 1];
       const existing = parent.children.get(name);
@@ -1672,6 +1727,9 @@ export async function applyMutationListToTree(store, rootNode, mutations) {
       const norm = normalizeVaultPath(m.path);
       const segs = splitVaultPath(norm);
       if (segs.length === 0) continue;
+      if (baseDepth + segs.length > MAX_VAULT_PATH_DEPTH) {
+        throw new Error(`Path exceeds maximum depth (${MAX_VAULT_PATH_DEPTH})`);
+      }
       const parent = ensureParentDirNode(rootNode, segs, m.recursive !== false);
       if (!parent) throw new Error(`Parent folder missing for ${norm}`);
       const name = segs[segs.length - 1];
@@ -1709,6 +1767,9 @@ export async function applyMutationListToTree(store, rootNode, mutations) {
       const srcName = fromSegs[fromSegs.length - 1];
       const srcNode = srcParent?.children.get(srcName);
       if (!srcNode) throw new Error(`Source not found: ${fromNorm}`);
+      if (baseDepth + toSegs.length + subtreeDepth(srcNode) > MAX_VAULT_PATH_DEPTH) {
+        throw new Error(`Path exceeds maximum depth (${MAX_VAULT_PATH_DEPTH})`);
+      }
       const dstParent = ensureParentDirNode(rootNode, toSegs, true);
       const dstName = toSegs[toSegs.length - 1];
       const dstExisting = dstParent.children.get(dstName);
@@ -1882,6 +1943,7 @@ export async function commitVaultMutations(store, vaultKey, mutations, { deviceI
       sigMode,
       revokedLeaseIds: rev.revokedLeaseIds,
       revokedSubtrees: rev.revokedSubtrees,
+      discardedProposalIds: rev.discardedProposalIds,
     });
     await store.putHead("main", snapRes.snapId, { expectedPrevSnapId: head });
     return { snapId: snapRes.snapId, seq: snapRes.snap.seq, rootObjId: persisted.objId, treeHash: snapRes.snap.treeHash, sigAlg: snapRes.snap.sigAlg, operations: ops };
@@ -1927,6 +1989,7 @@ export async function restoreSnapshot(store, vaultKey, targetSnapId, { deviceId 
       sigMode,
       revokedLeaseIds: rev.revokedLeaseIds,
       revokedSubtrees: rev.revokedSubtrees,
+      discardedProposalIds: rev.discardedProposalIds,
     });
     await store.putHead("main", snapRes.snapId, { expectedPrevSnapId: head });
     return { snapId: snapRes.snapId, seq: snapRes.snap.seq, restoredFrom: targetSnapId };
@@ -1935,7 +1998,7 @@ export async function restoreSnapshot(store, vaultKey, targetSnapId, { deviceId 
 
 export async function getRevocationState(store, vaultKey) {
   const head = await store.getHead("main");
-  if (!head) return { revokedLeaseIds: [], revokedSubtrees: {} };
+  if (!head) return { revokedLeaseIds: [], revokedSubtrees: {}, discardedProposalIds: [] };
   const headRec = await verifyAndReadSnapshot(store, head, { vaultKey, allowProposal: false });
   return extractRevocationState(headRec.meta);
 }
@@ -2011,6 +2074,7 @@ export async function revokeLease(
       sigMode,
       revokedLeaseIds: rev.revokedLeaseIds,
       revokedSubtrees: rev.revokedSubtrees,
+      discardedProposalIds: rev.discardedProposalIds,
     });
     await store.putHead("main", snapRes.snapId, { expectedPrevSnapId: head });
     return {
@@ -2022,6 +2086,7 @@ export async function revokeLease(
       keysRotated,
       revokedLeaseIds: rev.revokedLeaseIds,
       revokedSubtrees: rev.revokedSubtrees,
+      discardedProposalIds: rev.discardedProposalIds,
     };
   });
 }
@@ -2041,14 +2106,18 @@ export async function proposeWriteWithLease(store, leaseCtx, mutations, { author
     if (leaseCtx.mode !== "propose-rw") throw new Error("This lease is read-only");
 
     const scope = normalizeVaultPath(leaseCtx.subtreePath);
+    const scopeDepth = splitVaultPath(scope).length;
     const scopedMutations = mutations.map((m) => {
       const mapPath = (rawP) => {
-        const norm = normalizeVaultPath(rawP);
+        const rawStr = rawP === undefined || rawP === null ? "/" : String(rawP);
+        const norm = normalizeVaultPath(rawStr);
+        const isAbs = rawStr.startsWith("/");
+        if (rawStr === "" || norm === "/") return "/";
+        if (!isAbs) return norm;
         if (scope === "/") return norm;
         if (norm === scope) return "/";
         if (norm.startsWith(scope + "/")) return norm.slice(scope.length);
-        if (String(rawP || "").trim().startsWith("/")) throw new Error(`Access denied: write path ${norm} is outside ${scope}`);
-        return norm;
+        throw new Error(`Access denied: write path ${norm} is outside ${scope}`);
       };
       return (m.op === "mv" || m.op === "cp") ? { ...m, from: mapPath(m.from), to: mapPath(m.to) } : { ...m, path: mapPath(m.path) };
     });
@@ -2056,7 +2125,7 @@ export async function proposeWriteWithLease(store, leaseCtx, mutations, { author
     const curSubObjId = leaseCtx.workingSubtreeObjId || leaseCtx.subtreeObjId;
     const curSubWk = leaseCtx.workingSubtreeWriteKey || leaseCtx.subtreeWriteKey;
     const subTree = await loadWritableTree(store, curSubObjId, curSubWk, leaseCtx.vaultId);
-    const ops = await applyMutationListToTree(store, subTree, scopedMutations);
+    const ops = await applyMutationListToTree(store, subTree, scopedMutations, { baseDepth: scopeDepth });
     const persisted = await persistWritableTree(store, subTree, leaseCtx.vaultId);
 
     const dk = await deriveDirKeys(persisted.dirWriteKeyHex, leaseCtx.vaultId);
@@ -2080,7 +2149,12 @@ export async function proposeWriteWithLease(store, leaseCtx, mutations, { author
       baseSubtreeObjId: leaseCtx.subtreeObjId,
       proposedSubtreeObjId: persisted.objId,
       proposedSubtreeWriteKeyHex: persisted.dirWriteKeyHex,
-      operations: ops.map((o) => ({ ...o, ...(o.path ? { path: joinVaultPath(scope, o.path) } : {}) })),
+      operations: ops.map((o) => ({
+        ...o,
+        ...(o.path ? { path: joinVaultPath(scope, o.path) } : {}),
+        ...(o.from ? { from: joinVaultPath(scope, o.from) } : {}),
+        ...(o.to ? { to: joinVaultPath(scope, o.to) } : {}),
+      })),
     };
 
     const propKey = hexToBytes(leaseCtx.proposalKey);
@@ -2176,6 +2250,7 @@ async function verifyProposalParentChain(store, vaultKey, propRec) {
   const baseSnapId = propRec.meta.leaseAuth.baseSnapId;
   const scope = propRec.meta.leaseAuth.subtreePath;
   const visited = new Set([propRec.snapId]);
+  const chain = [];
   let cur = propRec;
   let hops = 0;
   while (true) {
@@ -2191,14 +2266,33 @@ async function verifyProposalParentChain(store, vaultKey, propRec) {
       if (!baseSub || !ctStrEq(baseSub.objId, propRec.meta.leaseAuth.subtreeObjId)) {
         throw new Error("Proposal base snapshot does not match signed lease");
       }
-      return { baseRec, baseSub };
+      return { baseRec, baseSub, chain };
     }
     const parentProp = await verifyAndReadSnapshot(store, pid, { vaultKey, verifyTree: false, allowProposal: true });
     if (parentProp.snap.kind !== "proposal" || !ctStrEq(parentProp.snap.signer.leaseId, leaseId) || cur.snap.seq <= parentProp.snap.seq) {
       throw new Error("Invalid proposal parent lineage");
     }
+    chain.push(parentProp);
     cur = parentProp;
   }
+}
+
+async function collectMainAncestorIds(store, headSnapId, vaultKey) {
+  const ids = new Set();
+  if (!headSnapId) return ids;
+  const queue = [{ id: headSnapId, allowProposal: false }];
+  while (queue.length > 0) {
+    const { id, allowProposal } = queue.shift();
+    if (ids.has(id)) continue;
+    const rec = await verifyAndReadSnapshot(store, id, { vaultKey, verifyTree: false, allowProposal });
+    ids.add(id);
+    const parents = rec.snap.parentSnapIds || [];
+    for (let i = 0; i < parents.length; i++) {
+      const pid = parents[i];
+      if (!ids.has(pid)) queue.push({ id: pid, allowProposal: rec.snap.kind === "proposal" || i >= 1 });
+    }
+  }
+  return ids;
 }
 
 async function readPreviewTextOrNull(store, entry) {
@@ -2286,8 +2380,31 @@ export async function listProposals(store, vaultKey, { nowMs = Date.now(), inclu
   return out;
 }
 
-export async function discardProposal(store, proposalSnapId) {
+export async function discardProposal(store, proposalSnapId, vaultKey = null, { deviceId = "browser", sigMode = null } = {}) {
   await store.deleteProposal(proposalSnapId);
+  if (vaultKey && vaultKey.kind === "vault-owner" && HEX64_RE.test(String(proposalSnapId || ""))) {
+    return withStoreWriteLock(store, async () => {
+      const head = await store.getHead("main");
+      if (!head) return;
+      const headRec = await verifyAndReadSnapshot(store, head, { vaultKey, allowProposal: false });
+      const rev = extractRevocationState(headRec.meta);
+      if (rev.discardedProposalIds.includes(proposalSnapId)) return;
+      const nextDiscarded = [...rev.discardedProposalIds, proposalSnapId].sort();
+      const snapRes = await createCommitSnapshot(store, vaultKey, {
+        rootObjId: headRec.snap.rootObjId,
+        rootDirWriteKey: headRec.meta.rootDirWriteKeyHex,
+        parentSnapIds: [head],
+        seq: headRec.snap.seq + 1,
+        deviceId,
+        authorNote: `Discard proposal ${proposalSnapId.slice(0, 12)}`,
+        sigMode,
+        revokedLeaseIds: rev.revokedLeaseIds,
+        revokedSubtrees: rev.revokedSubtrees,
+        discardedProposalIds: nextDiscarded,
+      });
+      await store.putHead("main", snapRes.snapId, { expectedPrevSnapId: head });
+    });
+  }
 }
 
 export async function acceptProposal(store, vaultKey, proposalSnapId, { deviceId = "browser", authorNote = "", sigMode = null, nowMs = Date.now(), allowExpired = false } = {}) {
@@ -2297,7 +2414,7 @@ export async function acceptProposal(store, vaultKey, proposalSnapId, { deviceId
     if (!allowExpired && (!Number.isFinite(nowMs) || nowMs >= propRec.meta.leaseAuth.expiresAtMs)) {
       throw new Error(`Proposal lease expired at ${propRec.meta.leaseAuth.expiresAt}`);
     }
-    const { baseSub } = await verifyProposalParentChain(store, vaultKey, propRec);
+    const { baseSub, chain } = await verifyProposalParentChain(store, vaultKey, propRec);
 
     const head = await store.getHead("main");
     if (!head) throw new Error("File system has no main head snapshot");
@@ -2306,13 +2423,35 @@ export async function acceptProposal(store, vaultKey, proposalSnapId, { deviceId
       throw new Error(`Lease ${propRec.meta.leaseAuth.leaseId} has been revoked by owner`);
     }
     const rev = extractRevocationState(headRec.meta);
+    if (rev.discardedProposalIds.includes(proposalSnapId)) {
+      await store.deleteProposal(proposalSnapId);
+      throw new Error(`Proposal ${proposalSnapId} was already discarded`);
+    }
+    const mainAncestors = await collectMainAncestorIds(store, head, vaultKey);
+    if (mainAncestors.has(proposalSnapId)) {
+      await store.deleteProposal(proposalSnapId);
+      throw new Error(`Proposal ${proposalSnapId} was already accepted`);
+    }
 
     const scope = normalizeVaultPath(propRec.meta.leaseAuth.subtreePath);
     const rootTree = await loadWritableTree(store, headRec.snap.rootObjId, headRec.meta.rootDirWriteKeyHex, vaultKey.vaultId);
     const proposedTree = await loadWritableTree(store, propRec.meta.proposedSubtreeObjId, propRec.meta.proposedSubtreeWriteKeyHex, vaultKey.vaultId);
+    if (splitVaultPath(scope).length + subtreeDepth(proposedTree) > MAX_VAULT_PATH_DEPTH) {
+      throw new Error(`Path exceeds maximum depth (${MAX_VAULT_PATH_DEPTH})`);
+    }
     const curSub = await resolveDirWithWriteCap(store, headRec.snap.rootObjId, headRec.meta.rootDirWriteKeyHex, scope, vaultKey.vaultId);
     if (!curSub && scope !== "/") {
       throw new Error(`Leased folder ${scope} was deleted on main; discard proposal or recreate folder first`);
+    }
+
+    const acceptedParentProp = chain.find((anc) => mainAncestors.has(anc.snapId)) || null;
+    let mergeBaseObjId = baseSub.objId;
+    let mergeBaseReadKeyHex = baseSub.dirReadKeyHex;
+    if (acceptedParentProp) {
+      const dkAnc = await deriveDirKeys(acceptedParentProp.meta.proposedSubtreeWriteKeyHex, vaultKey.vaultId);
+      mergeBaseObjId = acceptedParentProp.meta.proposedSubtreeObjId;
+      mergeBaseReadKeyHex = dkAnc.dirReadKeyHex;
+      dkAnc.dirWriteKey.fill(0); dkAnc.dirReadKey.fill(0); dkAnc.dirWriteWrapKey.fill(0);
     }
 
     const dkProp = await deriveDirKeys(propRec.meta.proposedSubtreeWriteKeyHex, vaultKey.vaultId);
@@ -2324,8 +2463,8 @@ export async function acceptProposal(store, vaultKey, proposalSnapId, { deviceId
     }
 
     let finalRoot;
-    if (curSub && head !== propRec.meta.leaseAuth.baseSnapId && curSub.objId !== propRec.meta.leaseAuth.subtreeObjId) {
-      const baseFlat = await flattenReadableTree(store, baseSub.objId, baseSub.dirReadKeyHex, "/", { expectedVaultId: vaultKey.vaultId });
+    if (curSub && head !== propRec.meta.leaseAuth.baseSnapId && curSub.objId !== mergeBaseObjId) {
+      const baseFlat = await flattenReadableTree(store, mergeBaseObjId, mergeBaseReadKeyHex, "/", { expectedVaultId: vaultKey.vaultId });
       const curRelFlat = await flattenReadableTree(store, curSub.objId, curSub.dirReadKeyHex, "/", { expectedVaultId: vaultKey.vaultId });
       const mergedFiles = new Map();
       const mergedDirs = new Set();
@@ -2462,6 +2601,7 @@ export async function acceptProposal(store, vaultKey, proposalSnapId, { deviceId
       sigMode,
       revokedLeaseIds: rev.revokedLeaseIds,
       revokedSubtrees: rev.revokedSubtrees,
+      discardedProposalIds: rev.discardedProposalIds,
     });
     await store.putHead("main", snapRes.snapId, { expectedPrevSnapId: head });
     await store.deleteProposal(proposalSnapId);
@@ -2665,6 +2805,7 @@ export class MemoryStore {
     this.snaps = new Map();
     this.heads = new Map();
     this.proposals = new Set();
+    this._deletedProposals = new Set();
   }
 
   async putObj(id, bytes) {
@@ -2724,9 +2865,11 @@ export class MemoryStore {
     return snapId;
   }
 
-  async putProposal(snapId) { assertHex64(snapId, "proposal snapId"); this.proposals.add(snapId); return snapId; }
+  async putProposal(snapId) { assertHex64(snapId, "proposal snapId"); this._deletedProposals.delete(snapId); this.proposals.add(snapId); return snapId; }
   async listProposals() { return [...this.proposals].sort(); }
-  async deleteProposal(snapId) { assertHex64(snapId, "proposal snapId"); this.proposals.delete(snapId); }
+  async deleteProposal(snapId) { assertHex64(snapId, "proposal snapId"); this.proposals.delete(snapId); this._deletedProposals.add(snapId); }
+  async listDeletedProposals() { return [...this._deletedProposals].sort(); }
+  async markProposalDeleted(snapId) { assertHex64(snapId, "proposal snapId"); this.proposals.delete(snapId); this._deletedProposals.add(snapId); }
 
   async copyToStore(targetStore, { overwrite = false } = {}) {
     if (!overwrite) {
@@ -2772,6 +2915,7 @@ export class DirectoryHandleStore {
     this.dirHandle = dirHandle;
     this.name = dirHandle?.name || "folder";
     this.readOnly = readOnly;
+    this._deletedProposals = new Set();
   }
 
   async _sub(name, create = false) {
@@ -2904,6 +3048,11 @@ export class DirectoryHandleStore {
 
   async putProposal(snapId) {
     assertHex64(snapId, "proposal snapId");
+    this._deletedProposals.delete(snapId);
+    try {
+      const sub = await this._sub("proposals", false);
+      await sub.removeEntry(`${snapId}.deleted`);
+    } catch {}
     await this._writeFile("proposals", snapId, ENC.encode(snapId + "\n"));
     return snapId;
   }
@@ -2922,10 +3071,35 @@ export class DirectoryHandleStore {
   async deleteProposal(snapId) {
     assertHex64(snapId, "proposal snapId");
     if (this.readOnly) throw new Error("Folder is open read-only");
+    this._deletedProposals.add(snapId);
     try {
       const sub = await this._sub("proposals", false);
       await sub.removeEntry(snapId);
     } catch {}
+    try {
+      await this._writeFile("proposals", `${snapId}.deleted`, ENC.encode(snapId + "\n"));
+    } catch {}
+  }
+
+  async listDeletedProposals() {
+    const out = new Set(this._deletedProposals);
+    try {
+      const sub = await this._sub("proposals", false);
+      for await (const [name, h] of sub.entries()) {
+        if (h.kind === "file" && name.endsWith(".deleted") && HEX64_RE.test(name.slice(0, -8))) {
+          out.add(name.slice(0, -8));
+        }
+      }
+    } catch {}
+    return [...out].sort();
+  }
+
+  async markProposalDeleted(snapId) {
+    assertHex64(snapId, "proposal snapId");
+    this._deletedProposals.add(snapId);
+    if (!this.readOnly) {
+      await this.deleteProposal(snapId);
+    }
   }
 }
 
@@ -2937,12 +3111,16 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-export function buildVaultRecoverySheetHtml({ label, vaultId, safetyWords, paperSeed, createdAt }) {
+export function buildVaultRecoverySheetHtml({ label, vaultId, safetyWords, paperSeed, createdAt, sigMode = null }) {
   const safeLabel = escapeHtml(label || "Private file system");
   const safeId = escapeHtml(vaultId);
   const safeWords = escapeHtml(safetyWords);
   const safeSeed = escapeHtml(paperSeed);
   const safeDate = escapeHtml(createdAt);
+  const resolvedMode = sigMode || (/^BRAVEFS-SEED-V1E[\s-]/i.test(String(paperSeed || "")) ? "ed25519" : "hybrid");
+  const sigLabel = resolvedMode === "ed25519"
+    ? "Ed25519 + BNE2 Dual-Cipher"
+    : "Ed25519 + SLH-DSA-SHAKE-256f + BNE2 Dual-Cipher";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -2967,7 +3145,7 @@ ol{margin:8px 0 0;padding-left:20px;color:#52524F;font-size:13.5px}
 <body>
 <main>
   <h1>brave.new · Private File System Recovery Sheet</h1>
-  <p class="sub">${safeLabel} · Created ${safeDate} · Ed25519 + SLH-DSA-SHAKE-256f + BNE2 Dual-Cipher</p>
+  <p class="sub">${safeLabel} · Created ${safeDate} · ${sigLabel}</p>
   <div class="sec"><div class="lbl">File system ID</div><div class="mono">${safeId}</div></div>
   <div class="sec"><div class="lbl">6-word safety phrase</div><div class="mono">${safeWords}</div></div>
   <div class="sec warn"><div class="lbl">Private recovery seed (keep strictly private)</div><div class="mono">${safeSeed}</div></div>

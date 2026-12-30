@@ -289,24 +289,53 @@ export class LocalDirStore {
     assertRefName(ref);
     assertHex64(snapId, "head snapshot ID");
     const p = safeChildFilePath(this.headsDir, ref);
-    if (opts && Object.prototype.hasOwnProperty.call(opts, "expectedPrevSnapId")) {
-      const cur = await this.getHead(ref);
-      const exp = opts.expectedPrevSnapId;
-      const matches = exp === null ? cur === null : (typeof exp === "string" && cur !== null && ctStrEq(cur, exp));
-      if (!matches) {
-        const err = new Error(`CAS head conflict on ${ref}: expected ${exp ?? "null"}, found ${cur ?? "null"}`);
-        err.code = "CAS_CONFLICT";
-        err.currentHead = cur;
-        throw err;
+    const lockPath = safeChildFilePath(this.headsDir, `.lock.${ref}`);
+    let lockFd = null;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      try {
+        lockFd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+        fs.writeFileSync(lockFd, `${process.pid}\n`);
+        break;
+      } catch (err) {
+        if (!err || err.code !== "EEXIST") throw err;
+        // Clear stale lockfile older than 30 seconds
+        try {
+          const st = fs.lstatSync(lockPath);
+          if (Date.now() - st.mtimeMs > 30_000) fs.rmSync(lockPath, { force: true });
+        } catch {}
+        await new Promise((r) => setTimeout(r, 10));
       }
     }
-    atomicWriteFile(p, `${snapId}\n`, this.headsDir);
-    return snapId;
+    if (lockFd === null) {
+      const err = new Error(`CAS head lock timeout on ${ref}`);
+      err.code = "CAS_CONFLICT";
+      throw err;
+    }
+    try {
+      if (opts && Object.prototype.hasOwnProperty.call(opts, "expectedPrevSnapId")) {
+        const cur = await this.getHead(ref);
+        const exp = opts.expectedPrevSnapId;
+        const matches = exp === null ? cur === null : (typeof exp === "string" && cur !== null && ctStrEq(cur, exp));
+        if (!matches) {
+          const err = new Error(`CAS head conflict on ${ref}: expected ${exp ?? "null"}, found ${cur ?? "null"}`);
+          err.code = "CAS_CONFLICT";
+          err.currentHead = cur;
+          throw err;
+        }
+      }
+      atomicWriteFile(p, `${snapId}\n`, this.headsDir);
+      return snapId;
+    } finally {
+      try { fs.closeSync(lockFd); } catch {}
+      try { fs.rmSync(lockPath, { force: true }); } catch {}
+    }
   }
 
   async putProposal(snapId) {
     assertHex64(snapId, "proposal snapshot ID");
     const p = safeChildFilePath(this.proposalsDir, snapId);
+    const delMarker = safeChildFilePath(this.proposalsDir, `${snapId}.deleted`);
+    fs.rmSync(delMarker, { force: true });
     atomicWriteFile(p, `${snapId}\n`, this.proposalsDir);
     return snapId;
   }
@@ -326,6 +355,22 @@ export class LocalDirStore {
     const p = safeChildFilePath(this.proposalsDir, snapId);
     assertNotSymlinkIfExists(p);
     fs.rmSync(p, { force: true });
+    const delMarker = safeChildFilePath(this.proposalsDir, `${snapId}.deleted`);
+    atomicWriteFile(delMarker, `${snapId}\n`, this.proposalsDir);
+  }
+
+  async listDeletedProposals() {
+    if (!fs.existsSync(this.proposalsDir)) return [];
+    assertNotSymlinkIfExists(this.proposalsDir);
+    return fs
+      .readdirSync(this.proposalsDir, { withFileTypes: true })
+      .filter((ent) => ent.isFile() && !ent.isSymbolicLink() && ent.name.endsWith(".deleted") && HEX64_RE.test(ent.name.slice(0, -8)))
+      .map((ent) => ent.name.slice(0, -8))
+      .sort();
+  }
+
+  async markProposalDeleted(snapId) {
+    await this.deleteProposal(snapId);
   }
 }
 
@@ -353,6 +398,7 @@ export class HttpCasStore {
     this.token = String(token || "");
     this._fetch = fetchImpl;
     this._sha3 = sha3_512;
+    this._deletedProposals = new Set();
   }
 
   _headers(extra = {}) {
@@ -511,6 +557,7 @@ export class HttpCasStore {
 
   async putProposal(snapId) {
     assertHex64(snapId, "proposal snapshot ID");
+    this._deletedProposals.delete(snapId);
     const res = await this._fetch(`${this.baseUrl}/cas/proposals/${snapId}`, {
       method: "PUT",
       headers: this._headers(),
@@ -526,11 +573,17 @@ export class HttpCasStore {
     });
     if (!res.ok) throw new Error(`CAS GET /cas/heads failed (${res.status})`);
     const j = await res.json();
+    if (Array.isArray(j.deletedProposals)) {
+      for (const d of j.deletedProposals) {
+        if (HEX64_RE.test(d)) this._deletedProposals.add(d);
+      }
+    }
     return Array.isArray(j.proposals) ? j.proposals.filter((x) => HEX64_RE.test(x)).sort() : [];
   }
 
   async deleteProposal(snapId) {
     assertHex64(snapId, "proposal snapshot ID");
+    this._deletedProposals.add(snapId);
     const res = await this._fetch(`${this.baseUrl}/cas/proposals/${snapId}`, {
       method: "DELETE",
       headers: this._headers(),
@@ -538,6 +591,15 @@ export class HttpCasStore {
     if (!res.ok && res.status !== 404) {
       throw new Error(`CAS DELETE /cas/proposals/${snapId} failed (${res.status})`);
     }
+  }
+
+  async listDeletedProposals() {
+    return [...this._deletedProposals].sort();
+  }
+
+  async markProposalDeleted(snapId) {
+    assertHex64(snapId, "proposal snapshot ID");
+    this._deletedProposals.add(snapId);
   }
 }
 
@@ -750,6 +812,8 @@ export class S3CompatibleStore {
     this.forcePathStyle = Boolean(forcePathStyle);
     this._fetch = fetchImpl;
     this._sha3 = sha3_512;
+    this._headEtags = new Map();
+    this._deletedProposals = new Set();
   }
 
   _keyUrl(key, query = null) {
@@ -887,10 +951,16 @@ export class S3CompatibleStore {
   async getHead(ref = "main") {
     assertRefName(ref);
     const res = await this._req("GET", `${this.prefix}heads/${ref}`);
-    if (res.status === 404) return null;
+    if (res.status === 404) {
+      this._headEtags.delete(ref);
+      return null;
+    }
     if (!res.ok) throw new Error(`S3 GET head ${ref} failed (${res.status})`);
+    const etag = res.headers?.get?.("etag") || "";
     const v = (await res.text()).trim();
-    return HEX64_RE.test(v) ? v : null;
+    if (!HEX64_RE.test(v)) return null;
+    if (etag) this._headEtags.set(ref, { snapId: v, etag });
+    return v;
   }
 
   async getHeads() {
@@ -904,19 +974,44 @@ export class S3CompatibleStore {
     return out;
   }
 
-  async putHead(ref, snapId) {
+  async putHead(ref, snapId, opts = {}) {
     assertRefName(ref);
     assertHex64(snapId, "head snapshot ID");
+    const headers = { "Content-Type": "text/plain" };
+    if (opts && Object.prototype.hasOwnProperty.call(opts, "expectedPrevSnapId")) {
+      const exp = opts.expectedPrevSnapId;
+      if (exp === null) {
+        headers["If-None-Match"] = "*";
+      } else if (typeof exp === "string" && HEX64_RE.test(exp)) {
+        const cached = this._headEtags.get(ref);
+        const expectedEtag =
+          cached && ctStrEq(cached.snapId, exp) && cached.etag
+            ? cached.etag
+            : `"${crypto.createHash("md5").update(`${exp}\n`).digest("hex")}"`;
+        headers["If-Match"] = expectedEtag;
+      } else {
+        throw new Error(`Invalid expectedPrevSnapId for S3 CAS on ${ref}`);
+      }
+    }
+    const bodyText = `${snapId}\n`;
     const res = await this._req("PUT", `${this.prefix}heads/${ref}`, {
-      body: `${snapId}\n`,
-      headers: { "Content-Type": "text/plain" },
+      body: bodyText,
+      headers,
     });
+    if (res.status === 412 || res.status === 409) {
+      const err = new Error(`CAS head conflict on S3 ${ref} (HTTP ${res.status})`);
+      err.code = "CAS_CONFLICT";
+      throw err;
+    }
     if (!res.ok) throw new Error(`S3 PUT head ${ref} failed (${res.status})`);
+    const newEtag = res.headers?.get?.("etag") || `"${crypto.createHash("md5").update(bodyText).digest("hex")}"`;
+    this._headEtags.set(ref, { snapId, etag: newEtag });
     return snapId;
   }
 
   async putProposal(snapId) {
     assertHex64(snapId, "proposal snapshot ID");
+    this._deletedProposals.delete(snapId);
     const res = await this._req("PUT", `${this.prefix}proposals/${snapId}`, {
       body: `${snapId}\n`,
       headers: { "Content-Type": "text/plain" },
@@ -932,8 +1027,18 @@ export class S3CompatibleStore {
 
   async deleteProposal(snapId) {
     assertHex64(snapId, "proposal snapshot ID");
+    this._deletedProposals.add(snapId);
     const res = await this._req("DELETE", `${this.prefix}proposals/${snapId}`);
     if (!res.ok && res.status !== 404) throw new Error(`S3 DELETE proposal ${snapId} failed (${res.status})`);
+  }
+
+  async listDeletedProposals() {
+    return [...this._deletedProposals].sort();
+  }
+
+  async markProposalDeleted(snapId) {
+    assertHex64(snapId, "proposal snapshot ID");
+    this._deletedProposals.add(snapId);
   }
 }
 

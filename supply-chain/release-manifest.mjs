@@ -88,7 +88,7 @@ export function buildReleaseManifest({
   const integrityJsonSha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
   const { releaseRoot, sortedFiles, fileCount } = computeReleaseRootFromIntegrity(integrityObj);
   const dnsTxtRecord = formatDnsTxtRecord({ release, releaseRoot, repo });
-  const releaseSeal = `SEAL #${releaseRoot.slice(0, 4).toUpperCase()}-${releaseRoot.slice(4, 8).toUpperCase()}`;
+  const releaseSeal = `SEAL #${releaseRoot.slice(0, 4).toUpperCase()}·${releaseRoot.slice(4, 8).toUpperCase()}`;
 
   return {
     schema: 'brave.new/release-manifest/v1',

@@ -1001,11 +1001,17 @@ export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, ope
       const isKey32 = kind.value !== "text";
       let fragVal = "", codeVal = "", seedVal = "";
       try {
-        if (isKey32 && sec.length !== 32) throw new Error("For a password or text, choose that option and try again.");
         if (isBraveFs) {
           const bfsMod = await import("./bravefs-browser.js");
-          seedVal = await bfsMod.formatVaultPaperSeed(sec);
+          if (sec.length === 33 && sec[0] === 0x45) {
+            seedVal = await bfsMod.formatVaultPaperSeed(sec.subarray(1, 33), { sigMode: "ed25519" });
+          } else if (sec.length === 32) {
+            seedVal = await bfsMod.formatVaultPaperSeed(sec, { sigMode: "hybrid" });
+          } else {
+            throw new Error("For a password or text, choose that option and try again.");
+          }
         } else if (isKey32) {
+          if (sec.length !== 32) throw new Error("For a password or text, choose that option and try again.");
           fragVal = (kind.value === "passkey" ? "#p." : "#k.") + base64UrlEncode(sec);
           codeVal = encodeUnlockCode(sec);
         } else {

@@ -80,8 +80,8 @@ function shortDate(iso) {
 }
 
 function sanitizeVaultUploadSegment(rawName, fallback = "file.bin") {
-  let seg = String(rawName || "").replace(/[\x00-\x1f\x7f/\\]+/g, "").replace(BIDI_RE, "").trim();
-  if (!seg || seg === "." || seg === "..") seg = fallback;
+  let seg = String(rawName || "").replace(/[\x00-\x1f\x7f/\\]+/g, "").replace(BIDI_RE, "");
+  if (!seg || !seg.trim() || seg === "." || seg === "..") seg = fallback;
   if (/^[A-Za-z]:/.test(seg)) seg = seg.replace(/^[A-Za-z]:+/, "") || fallback;
   if (seg.length > 255) seg = seg.slice(0, 255);
   bfs.assertVaultSegment(seg);
@@ -232,6 +232,7 @@ export async function mountFilesRoom(mount) {
     pendingArchiveInfo: null,
     pendingArchKeyFileText: "",
     pendingArchKeyFileName: "",
+    pendingSwapArchive: null,
     busy: false,
     statusMsg: "",
     errorMsg: "",
@@ -285,13 +286,15 @@ export async function mountFilesRoom(mount) {
     window.addEventListener("beforeunload", onBeforeUnload);
   }
 
-  function clearPendingOpen() {
+  function clearPendingOpen({ keepCred = false } = {}) {
     state.pendingOpenStore = null;
     state.pendingOpenLabel = "";
     state.pendingKeyFileText = "";
     state.pendingKeyFileName = "";
-    state.pendingCredText = "";
-    state.pendingClassicalMode = false;
+    if (!keepCred) {
+      state.pendingCredText = "";
+      state.pendingClassicalMode = false;
+    }
   }
 
   function clearPendingArchive() {
@@ -300,6 +303,7 @@ export async function mountFilesRoom(mount) {
     state.pendingArchiveInfo = null;
     state.pendingArchKeyFileText = "";
     state.pendingArchKeyFileName = "";
+    state.pendingSwapArchive = null;
   }
 
   function resetSession() {
@@ -687,10 +691,17 @@ export async function mountFilesRoom(mount) {
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
       const info = bfs.inspectOfflineArchiveHeader(bytes);
+      const name = f.name || "archive.bravefs";
+      if (isMemoryVault() && state.memoryDirty) {
+        state.confirmLock = true;
+        state.pendingSwapArchive = { bytes, name, info };
+        setSub("folders");
+        return;
+      }
       if (state.auth) resetSession();
       clearPendingOpen();
       state.pendingArchiveBytes = bytes;
-      state.pendingArchiveName = f.name || "archive.bravefs";
+      state.pendingArchiveName = name;
       state.pendingArchiveInfo = info;
       state.pendingArchKeyFileText = "";
       state.pendingArchKeyFileName = "";
@@ -908,7 +919,7 @@ export async function mountFilesRoom(mount) {
         const mem = await bfs.MemoryStore.fromFileList(dirFallbackInput.files);
         const firstRel = dirFallbackInput.files[0]?.webkitRelativePath || "folder";
         clearPendingArchive();
-        clearPendingOpen();
+        clearPendingOpen({ keepCred: true });
         state.pendingOpenStore = mem;
         state.pendingOpenLabel = firstRel.split("/")[0] || "Selected folder";
         renderFolders();
@@ -948,7 +959,7 @@ export async function mountFilesRoom(mount) {
               if (perm && perm !== "granted") ro = true;
             } catch {}
             clearPendingArchive();
-            clearPendingOpen();
+            clearPendingOpen({ keepCred: true });
             state.pendingOpenStore = new bfs.DirectoryHandleStore(handle, { readOnly: ro });
             state.pendingOpenLabel = handle.name || "Local folder";
             state.errorMsg = "";
@@ -1376,16 +1387,43 @@ export async function mountFilesRoom(mount) {
       );
     }
 
-    // Inline Lock confirmation guard for unsaved in-memory sessions
+    // Inline Lock / Archive-Swap confirmation guard for unsaved in-memory sessions
     if (state.confirmLock && isMemoryVault() && state.memoryDirty) {
+      const swapArch = state.pendingSwapArchive;
       frag.append(
         el("div", { class: "fs-lock-confirm", id: "fs-lock-confirm", role: "alert" },
-          el("span", { text: "This file system is only in browser memory. Export .bravefs or Save to folder first, or click Lock anyway to wipe it from memory." }),
+          el("span", {
+            text: swapArch
+              ? `This file system is only in browser memory. Export .bravefs or Save to folder first, or click Replace & open "${swapArch.name}" to wipe it from memory.`
+              : "This file system is only in browser memory. Export .bravefs or Save to folder first, or click Lock anyway to wipe it from memory.",
+          }),
           el("div", { class: "row" },
             el("button", { type: "button", class: "btn-primary btn-sm", disabled: state.busy, text: "Export .bravefs", onclick: () => runExportOffline() }),
             hasDirPicker ? el("button", { type: "button", class: "btn-outline btn-sm", disabled: state.busy, text: "Save to folder", onclick: () => runSaveToFolder() }) : null,
-            el("button", { type: "button", class: "quiet-btn", text: "Cancel", onclick: () => { state.confirmLock = false; renderFolders(); } }),
-            el("button", { type: "button", id: "fs-lock-anyway-btn", class: "btn-burn-soft", text: "Lock anyway", onclick: () => { resetSession(); renderFolders(); } })
+            el("button", {
+              type: "button",
+              class: "quiet-btn",
+              text: "Cancel",
+              onclick: () => { state.confirmLock = false; state.pendingSwapArchive = null; renderFolders(); },
+            }),
+            el("button", {
+              type: "button",
+              id: "fs-lock-anyway-btn",
+              class: "btn-burn-soft",
+              text: swapArch ? "Replace & open archive" : "Lock anyway",
+              onclick: () => {
+                const pending = state.pendingSwapArchive;
+                resetSession();
+                if (pending) {
+                  state.pendingArchiveBytes = pending.bytes;
+                  state.pendingArchiveName = pending.name;
+                  state.pendingArchiveInfo = pending.info;
+                  state.pendingArchKeyFileText = "";
+                  state.pendingArchKeyFileName = "";
+                }
+                renderFolders();
+              },
+            })
           )
         )
       );
@@ -1460,6 +1498,7 @@ export async function mountFilesRoom(mount) {
                   safetyWords: state.auth.safetyWords,
                   paperSeed: state.auth.paperSeed,
                   createdAt: new Date().toISOString().slice(0, 10),
+                  sigMode: state.auth.sigMode,
                 });
                 triggerDownload(ENC.encode(html), `${slugName(state.vaultName, "my")}-recovery-sheet.html`, "text/html; charset=utf-8");
               },

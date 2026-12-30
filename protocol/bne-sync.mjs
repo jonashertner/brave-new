@@ -309,12 +309,21 @@ function sanitizeConflictTag(deviceId) {
 export function buildConflictPath(originalPath, remoteDeviceId, remoteContentHash) {
   const dir = path.posix.dirname(originalPath);
   const base = path.posix.basename(originalPath);
-  const dot = base.lastIndexOf(".");
-  const stem = dot > 0 ? base.slice(0, dot) : base;
-  const ext = dot > 0 ? base.slice(dot) : "";
   const tag = sanitizeConflictTag(remoteDeviceId);
   const shortHash = String(remoteContentHash || "00000000").slice(0, 8);
-  const conflictName = `${stem}.conflict-${tag}-${shortHash}${ext}`;
+  const suffix = `.conflict-${tag}-${shortHash}`;
+  const dot = base.lastIndexOf(".");
+  const rawExt = dot > 0 ? base.slice(dot) : "";
+  const ext = rawExt.length > 0 && rawExt.length <= 32 && suffix.length + rawExt.length < 255 ? rawExt : "";
+  const rawStem = ext ? base.slice(0, dot) : base;
+  const maxStem = Math.max(1, 255 - suffix.length - ext.length);
+  let stem = "";
+  for (const ch of Array.from(rawStem)) {
+    if (stem.length + ch.length > maxStem) break;
+    stem += ch;
+  }
+  if (!stem) stem = "f";
+  const conflictName = `${stem}${suffix}${ext}`;
   return dir === "/" ? `/${conflictName}` : `${dir}/${conflictName}`;
 }
 
@@ -572,15 +581,53 @@ export function computeThreeWayTreeMerge(baseFlat, localFlat, remoteFlat, { remo
 }
 
 /**
- * Syncs verified pending proposals bidirectionally between localStore and remoteStore.
+ * Syncs verified pending proposals bidirectionally between localStore and remoteStore,
+ * pruning any proposals already accepted into the verified main DAG or explicitly discarded.
  */
-async function syncProposals(localStore, remoteStore, vaultKey, treeMod) {
+async function syncProposals(localStore, remoteStore, vaultKey, treeMod, headSnapId = null) {
   const localProps = new Set(await localStore.listProposals());
   const remoteProps = new Set(await remoteStore.listProposals());
+  const closedIds = new Set();
+
+  if (headSnapId) {
+    try {
+      const anc = await getAncestors(localStore, headSnapId, vaultKey, treeMod);
+      for (const [id, rec] of anc.entries()) {
+        if (rec.snap.kind === "proposal") closedIds.add(id);
+      }
+      const headRec = anc.get(headSnapId);
+      if (Array.isArray(headRec?.meta?.discardedProposalIds)) {
+        for (const id of headRec.meta.discardedProposalIds) closedIds.add(id);
+      }
+    } catch {}
+  }
+  if (typeof localStore.listDeletedProposals === "function") {
+    for (const id of await localStore.listDeletedProposals()) closedIds.add(id);
+  }
+  if (typeof remoteStore.listDeletedProposals === "function") {
+    for (const id of await remoteStore.listDeletedProposals()) closedIds.add(id);
+  }
+
+  for (const pid of closedIds) {
+    if (localProps.has(pid)) {
+      await localStore.deleteProposal(pid).catch(() => {});
+      localProps.delete(pid);
+    } else if (typeof localStore.markProposalDeleted === "function") {
+      await localStore.markProposalDeleted(pid).catch(() => {});
+    }
+    if (remoteProps.has(pid)) {
+      await remoteStore.deleteProposal(pid).catch(() => {});
+      remoteProps.delete(pid);
+    } else if (typeof remoteStore.markProposalDeleted === "function") {
+      await remoteStore.markProposalDeleted(pid).catch(() => {});
+    }
+  }
+
   let pulledProposals = 0;
   let pushedProposals = 0;
 
   for (const pid of remoteProps) {
+    if (closedIds.has(pid)) continue;
     if (!localProps.has(pid)) {
       try {
         const pull = await pullAndVerifyDag(remoteStore, localStore, pid, vaultKey, treeMod, {
@@ -597,6 +644,7 @@ async function syncProposals(localStore, remoteStore, vaultKey, treeMod) {
     }
   }
   for (const pid of localProps) {
+    if (closedIds.has(pid)) continue;
     if (!remoteProps.has(pid)) {
       try {
         const rec = await treeMod.verifyAndReadSnapshot(localStore, pid, {
@@ -618,6 +666,7 @@ async function syncProposals(localStore, remoteStore, vaultKey, treeMod) {
 function mergeRevocationState(metaA, metaB) {
   const revokedLeaseIds = new Set();
   const revokedSubtrees = {};
+  const discardedProposalIds = new Set();
   for (const m of [metaA, metaB]) {
     if (!m || typeof m !== "object") continue;
     if (Array.isArray(m.revokedLeaseIds)) {
@@ -631,10 +680,16 @@ function mergeRevocationState(metaA, metaB) {
         if (Number.isFinite(ts) && ts > (revokedSubtrees[k] || 0)) revokedSubtrees[k] = ts;
       }
     }
+    if (Array.isArray(m.discardedProposalIds)) {
+      for (const id of m.discardedProposalIds) {
+        if (typeof id === "string" && /^[0-9a-f]{64}$/.test(id)) discardedProposalIds.add(id);
+      }
+    }
   }
   return {
     revokedLeaseIds: [...revokedLeaseIds].sort(),
     revokedSubtrees,
+    discardedProposalIds: [...discardedProposalIds].sort(),
   };
 }
 
@@ -667,7 +722,7 @@ export async function syncVault(
 
   // Case 1: Already identical heads
   if (localHead && remoteHead && localHead === remoteHead) {
-    const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod);
+    const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod, localHead);
     return {
       status: "up-to-date",
       headSnapId: localHead,
@@ -685,8 +740,15 @@ export async function syncVault(
     const pull = await pullAndVerifyDag(remoteStore, localStore, remoteHead, vaultKey, treeMod, {
       allowProposalRoot: false,
     });
-    await localStore.putHead("main", remoteHead, { expectedPrevSnapId: null });
-    const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod);
+    try {
+      await localStore.putHead("main", remoteHead, { expectedPrevSnapId: null });
+    } catch (err) {
+      if (err?.code === "CAS_CONFLICT" && _retry < 3) {
+        return syncVault(localStore, remoteStore, vaultKey, { deviceId, sigMode, authorNote, _retry: _retry + 1 });
+      }
+      throw err;
+    }
+    const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod, remoteHead);
     return {
       status: "pulled",
       headSnapId: remoteHead,
@@ -712,7 +774,7 @@ export async function syncVault(
       }
       throw err;
     }
-    const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod);
+    const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod, localHead);
     return {
       status: "pushed",
       headSnapId: localHead,
@@ -741,8 +803,15 @@ export async function syncVault(
     if (remoteRec.snap.seq <= localRec.snap.seq) {
       throw new Error(`Sync rollback detected: remote seq (${remoteRec.snap.seq}) <= local seq (${localRec.snap.seq})`);
     }
-    await localStore.putHead("main", remoteHead, { expectedPrevSnapId: localHead });
-    const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod);
+    try {
+      await localStore.putHead("main", remoteHead, { expectedPrevSnapId: localHead });
+    } catch (err) {
+      if (err?.code === "CAS_CONFLICT" && _retry < 3) {
+        return syncVault(localStore, remoteStore, vaultKey, { deviceId, sigMode, authorNote, _retry: _retry + 1 });
+      }
+      throw err;
+    }
+    const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod, remoteHead);
     return {
       status: "pulled",
       headSnapId: remoteHead,
@@ -768,7 +837,7 @@ export async function syncVault(
       }
       throw err;
     }
-    const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod);
+    const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod, localHead);
     return {
       status: "pushed",
       headSnapId: localHead,
@@ -826,9 +895,17 @@ export async function syncVault(
     sigMode,
     revokedLeaseIds: rev.revokedLeaseIds,
     revokedSubtrees: rev.revokedSubtrees,
+    discardedProposalIds: rev.discardedProposalIds,
   });
 
-  await localStore.putHead("main", mergeSnap.snapId, { expectedPrevSnapId: localHead });
+  try {
+    await localStore.putHead("main", mergeSnap.snapId, { expectedPrevSnapId: localHead });
+  } catch (err) {
+    if (err?.code === "CAS_CONFLICT" && _retry < 3) {
+      return syncVault(localStore, remoteStore, vaultKey, { deviceId, sigMode, authorNote, _retry: _retry + 1 });
+    }
+    throw err;
+  }
   const push = await pushDag(localStore, remoteStore, mergeSnap.snapId, vaultKey, treeMod, {
     allowProposalRoot: false,
   });
@@ -840,7 +917,7 @@ export async function syncVault(
     }
     throw err;
   }
-  const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod);
+  const propSync = await syncProposals(localStore, remoteStore, vaultKey, treeMod, mergeSnap.snapId);
 
   return {
     status: "merged",

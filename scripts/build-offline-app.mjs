@@ -1,6 +1,6 @@
 /**
  * Builds site/brave-new-local.html: a single, self-contained, zero-network,
- * air-gapped offline edition of brave.new v2.0.1 matching the online Swiss Optical Instrument UI
+ * air-gapped offline edition of brave.new v2.0.2 matching the online Swiss Optical Instrument UI
  * (embedded drifting silver-gelatin seeds light + obsidian darkroom negative AVIF data URIs,
  * dual-cipher BNE2 Flag 0x08, Shamir/OTP splitting + printable carbon-ink recovery cards,
  * zero-knowledge file inspector, botanical SVG seals, QR, 5-Family Sovereign PIVAULT2,
@@ -485,8 +485,43 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
       const ct = openKind === "html" ? OFFLINE_ENV.extractOfflinePayloadFromHtml(openHtmlText) : openRawBytes;
       const hasPass = (ct[4] & 1) !== 0;
       const plain = await BNE2.openSymmetric(ct, hasPass ? { passphrase: sec } : { keyBytes: parseAnyKey(sec) });
-      const env = BNE2.unpackEnvelope(plain);
-      plain.fill(0);
+      let env;
+      try {
+        if (plain.byteLength >= 12 && DEC.decode(plain.subarray(0, 8)) === "BRAVEFS1") {
+          const mLen = ((plain[8] << 24) | (plain[9] << 16) | (plain[10] << 8) | plain[11]) >>> 0;
+          if (12 + mLen > plain.byteLength) throw new Error("Corrupted .bravefs archive metadata");
+          const meta = JSON.parse(DEC.decode(plain.subarray(12, 12 + mLen)));
+          if (meta?.v !== 1 || meta?.format !== "BRAVEFS-OFFLINE-1" || !Array.isArray(meta.files)) {
+            throw new Error("Unsupported .bravefs archive schema");
+          }
+          let off = 12 + mLen;
+          const files = [];
+          for (const f of meta.files) {
+            if (!Number.isSafeInteger(f.size) || f.size < 0 || off + f.size > plain.byteLength) {
+              throw new Error("Corrupted .bravefs archive framing");
+            }
+            const fBytes = plain.slice(off, off + f.size);
+            off += f.size;
+            if (f.contentHash && (await sha256Hex(fBytes)) !== f.contentHash) {
+              throw new Error("Archive checksum mismatch on " + String(f.path || "file"));
+            }
+            files.push({
+              name: String(f.path || "file.bin").replace(/^\\/+/, ""),
+              type: f.mime || "application/octet-stream",
+              bytes: fBytes,
+            });
+          }
+          if (off !== plain.byteLength) throw new Error("Trailing bytes in .bravefs archive");
+          env = {
+            note: "BRAVEFS-OFFLINE-1 archive (" + files.length + " file" + (files.length === 1 ? "" : "s") + ", folder " + (meta.subtreePath || "/") + ")",
+            files,
+          };
+        } else {
+          env = BNE2.unpackEnvelope(plain);
+        }
+      } finally {
+        plain.fill(0);
+      }
       await renderDecryptedBox(resBox, env);
       resBox.hidden = false;
       $("open-secret").value = "";
@@ -760,20 +795,52 @@ globalThis.__BRAVE_NEW_LEGACY_V1_EXT__ = PIVAULT_EXT;
     }
   });
 
+  async function formatVaultPaperSeedOffline(seed32, sigMode = "hybrid") {
+    const B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const domain = sigMode === "ed25519" ? "BRAVEFS-SEED-V1E:" : "BRAVEFS-SEED-V1:";
+    const pre = ENC.encode(domain);
+    const buf = new Uint8Array(pre.byteLength + seed32.byteLength);
+    buf.set(pre, 0);
+    buf.set(seed32, pre.byteLength);
+    const dig = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+    const packed = new Uint8Array(36);
+    packed.set(seed32, 0);
+    packed.set(dig.subarray(0, 4), 32);
+    let out = "", bits = 0, val = 0;
+    for (let i = 0; i < packed.length; i++) {
+      val = (val << 8) | packed[i];
+      bits += 8;
+      while (bits >= 5) { bits -= 5; out += B32[(val >>> bits) & 31]; }
+    }
+    if (bits > 0) out += B32[(val << (5 - bits)) & 31];
+    packed.fill(0);
+    const groups = out.match(/.{1,4}/g)?.join("-") || out;
+    return (sigMode === "ed25519" ? "BRAVEFS-SEED-V1E-" : "BRAVEFS-SEED-V1-") + groups;
+  }
+
   $("combine-run-btn")?.addEventListener("click", async () => {
     const err = $("combine-err"), out = $("combine-out");
     err.hidden = true; out.hidden = true; out.textContent = "";
     const lines = $("combine-input").value.split(/[\\r\\n]+/).map((s) => s.trim()).filter(Boolean);
     if (lines.length < 2) { err.textContent = "Paste at least 2 split pieces (one per line)."; err.hidden = false; return; }
     try {
-      const isOtp = lines.every((l) => /^BNO1-/i.test(l));
+      const isOtp = lines.every((l) => /^BNOTP1-/i.test(l));
       const rec = isOtp ? await SHAMIR.otpCombineShares(lines) : await SHAMIR.combineShares(lines);
       const secret = rec.secret;
       let display;
       try {
-        if ($("combine-kind").value === "code") {
+        const mode = $("combine-kind").value;
+        if (mode === "code") {
           if (secret.byteLength !== 32) throw new Error("For a password or text, choose that option and try again.");
           display = BNE2.encodeUnlockCode(secret);
+        } else if (mode === "bravefs") {
+          if (secret.byteLength === 33 && secret[0] === 0x45) {
+            display = await formatVaultPaperSeedOffline(secret.subarray(1, 33), "ed25519");
+          } else if (secret.byteLength === 32) {
+            display = await formatVaultPaperSeedOffline(secret, "hybrid");
+          } else {
+            throw new Error("For a password or text, choose that option and try again.");
+          }
         } else display = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(secret);
       } finally { secret.fill(0); }
       const bar = document.createElement("div"); bar.className = "copy-bar";
@@ -831,7 +898,7 @@ const fullScript = escapeInlineScript(
 const offlineManifestJson = JSON.stringify({
   "@context": "urn:brave-new:offline-manifest:v1",
   name: "brave.new offline edition",
-  version: "2.0.1",
+  version: "2.0.2",
   zeroNetwork: true,
   csp: "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none';",
   capabilities: [
@@ -945,12 +1012,12 @@ const html = `<!doctype html>
 <section id="pane-open" class="room-col" hidden data-brave-view-panel="open">
 <div class="paper-card pad-card">
 <h1 class="disp-h">Open or inspect an offline file</h1>
-<p class="body-muted">Drop or choose any saved brave.new .html, .bne2, or .pivault file to inspect its seal and encryption first, then unlock locally.</p>
+<p class="body-muted">Drop or choose any saved brave.new .html, .bravefs, .bne2, or .pivault file to inspect its seal and encryption first, then unlock locally.</p>
 <div id="open-drop-zone" class="open-drop-zone">
 <div class="row">
-<input type="file" id="open-file-in" accept=".html,.pivault,.bne2,text/html,application/octet-stream" class="sr-only">
+<input type="file" id="open-file-in" accept=".html,.bravefs,.pivault,.bne2,text/html,application/octet-stream" class="sr-only">
 <button type="button" id="open-file-btn" class="btn-outline btn-sm" data-brave-action="choose-offline-file">Choose sealed file</button>
-<span id="open-file-name" class="caption">Drop .html or .pivault here</span>
+<span id="open-file-name" class="caption">Drop .html, .bravefs, or .pivault here</span>
 </div>
 </div>
 <div id="open-inspect" class="inspect-card" hidden data-brave-output="inspection"></div>
@@ -1041,7 +1108,7 @@ const html = `<!doctype html>
 <div id="split-out" class="stack" hidden data-brave-output="shares"></div>
 </div>
 <div id="split-sub-combine" class="sub-panel" hidden>
-<label>Recover as <select id="combine-kind" class="input"><option value="code">Unlock code</option><option value="text">Password or text</option></select></label>
+<label>Recover as <select id="combine-kind" class="input"><option value="code">Unlock code</option><option value="bravefs">Private file system recovery seed (BRAVEFS-SEED-V1)</option><option value="text">Password or text</option></select></label>
 <textarea id="combine-input" class="input mono" rows="4" placeholder="Paste split pieces (one per line)" data-brave-input="combine-shares"></textarea>
 <button type="button" id="combine-run-btn" class="btn-primary" data-brave-action="combine-run">Combine locally</button>
 <p id="combine-err" class="alert-err" role="alert" hidden></p>
@@ -1061,7 +1128,7 @@ const html = `<!doctype html>
 </main>
 <footer class="foot"><div class="foot-inner">
 <button type="button" id="about-btn" class="foot-by foot-btn" aria-haspopup="dialog" aria-controls="about-dialog">About brave.new</button>
-<p class="foot-links-row"><span>Offline edition · Zero network · v2.0.1</span></p>
+<p class="foot-links-row"><span>Offline edition · Zero network · v2.0.2</span></p>
 </div></footer>
 </div>
 <dialog id="about-dialog" class="modal modal-about" aria-labelledby="about-title"><div class="modal-head"><h2 id="about-title" class="modal-title">About brave.new</h2><button type="button" id="about-close" class="icon-btn" aria-label="Close">×</button></div><div id="about-body" class="modal-body">
@@ -1075,9 +1142,9 @@ const html = `<!doctype html>
 <div class="about-item"><strong>2. Offline files (this app)</strong><p>Saved straight to your own device as a single file. Nothing goes over the internet, and you can open it years later without any server.</p></div>
 <div class="about-item"><strong>3. Direct device-to-device</strong><p>Sent straight from your browser to the other person's browser. The server only helps the two browsers find each other and never receives the file. Both browsers and the relay server used to connect them can see the network addresses involved.</p></div>
 <div class="about-item"><strong>4. Receiving links</strong><p>Anyone with your receiving link can lock a file using your public keys and leave it in a temporary Cloudflare inbox. Only the private key file or paper recovery sheet you saved can open it.</p></div>
-<div class="about-item"><strong>5. Private file system (Files)</strong><p>Locked folders stored on your own drives, backups, or any cloud storage you already use. The drive never sees filenames, folder names, or contents. You can mount folders directly on your computer or give a person or software assistant timed access to one folder at a time.</p></div>
+<div class="about-item"><strong>5. Private file system (Files)</strong><p>Locked folders stored on your own drives, backups, or cloud storage on brave.new or with brave-cli.mjs. Exported .bravefs archives open right here in this offline app's Open tab with zero network access.</p></div>
 </div></section>
-<section class="about-sec"><h3 class="about-h">Keeping and organizing private files</h3><p class="about-p">Hosted links are for handing files across; Files and offline files are for keeping them. Use Files to organize locked folders on any disk, drive, or cloud backup you already use, or lock individual archival files offline. Save your key file and printed recovery sheet in safe places (or split the key across two or three places). Your drive keeps the copies safe from loss; the encryption keeps them private even if the drive or cloud account is later exposed, and filenames stay hidden inside the locked folders.</p></section>
+<section class="about-sec"><h3 class="about-h">Keeping and organizing private files</h3><p class="about-p">This standalone offline file seals and opens individual offline files and exported .bravefs archives completely offline, splits and reassembles recovery keys, and runs local self-tests. For interactive encrypted folder stores on disk, USB, or cloud sync, open the Files tab on brave.new or run brave-cli.mjs locally. Save your key file and printed recovery sheet in safe places (or split the key across two or three places).</p></section>
 <section class="about-sec"><h3 class="about-h">Check it yourself</h3><p class="about-p">The code is free and open source under the MIT license. You can open the Self-test tab here at any time to run local encryption tests offline, or open the Verify tab on brave.new to check that the online files match the published release.</p></section>
 <div class="about-foot"><span>Made by Jonas Hertner (jhertner.com) · MIT open source</span></div>
 </div></dialog>

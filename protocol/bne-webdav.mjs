@@ -213,29 +213,72 @@ async function readAndValidateXmlBody(req, maxBytes = MAX_XML_BODY_BYTES) {
   return text;
 }
 
-function buildPropResponseXml(href, displayName, entry) {
+function parsePropfindRequestedProps(xmlText) {
+  if (!xmlText || !xmlText.trim()) return null; // empty body == allprop per RFC 4918
+  const stripped = xmlText.replace(/<!--[\s\S]*?-->/g, "").replace(/<\?[\s\S]*?\?>/g, "");
+  if (/<\s*(?:[A-Za-z_][\w.-]*:)?allprop\b/i.test(stripped)) return null;
+  const propBlock = /<\s*(?:[A-Za-z_][\w.-]*:)?prop\b[^>]*>([\s\S]*?)<\s*\/\s*(?:[A-Za-z_][\w.-]*:)?prop\s*>/i.exec(stripped);
+  if (!propBlock) return null;
+  const names = [];
+  const seen = new Set();
+  const childRx = /<\s*(?:([A-Za-z_][\w.-]*):)?([A-Za-z_][\w.-]*)\b[^>]*\/?\s*>/g;
+  let m;
+  while ((m = childRx.exec(propBlock[1])) !== null) {
+    const local = m[2].toLowerCase();
+    if (!seen.has(local)) {
+      seen.add(local);
+      names.push(local);
+    }
+  }
+  return names.length ? names : null;
+}
+
+function buildPropResponseXml(href, displayName, entry, requestedProps = null) {
   const isDir = entry.kind === "dir";
   const mtimeDate = new Date(entry.mtime || Date.now()).toUTCString();
   const etag = `"${xmlEscape(entry.objId || "root")}"`;
   const contentType = isDir ? "httpd/unix-directory" : xmlEscape(entry.mime || "application/octet-stream");
-  const lenLine = isDir ? "" : `<D:getcontentlength>${Number(entry.size || 0)}</D:getcontentlength>`;
-  const resType = isDir ? "<D:resourcetype><D:collection/></D:resourcetype>" : "<D:resourcetype/>";
-  return [
-    "<D:response>",
-    `  <D:href>${xmlEscape(href)}</D:href>`,
-    "  <D:propstat>",
-    "    <D:prop>",
-    `      <D:displayname>${xmlEscape(displayName)}</D:displayname>`,
-    `      ${resType}`,
-    `      <D:getlastmodified>${xmlEscape(mtimeDate)}</D:getlastmodified>`,
-    `      <D:getetag>${etag}</D:getetag>`,
-    `      <D:getcontenttype>${contentType}</D:getcontenttype>`,
-    ...(lenLine ? [`      ${lenLine}`] : []),
-    "    </D:prop>",
-    "    <D:status>HTTP/1.1 200 OK</D:status>",
-    "  </D:propstat>",
-    "</D:response>",
-  ].join("\n");
+  const supported = {
+    displayname: `<D:displayname>${xmlEscape(displayName)}</D:displayname>`,
+    resourcetype: isDir ? "<D:resourcetype><D:collection/></D:resourcetype>" : "<D:resourcetype/>",
+    getlastmodified: `<D:getlastmodified>${xmlEscape(mtimeDate)}</D:getlastmodified>`,
+    getetag: `<D:getetag>${etag}</D:getetag>`,
+    getcontenttype: `<D:getcontenttype>${contentType}</D:getcontenttype>`,
+    ...(isDir ? {} : { getcontentlength: `<D:getcontentlength>${Number(entry.size || 0)}</D:getcontentlength>` }),
+  };
+
+  if (!requestedProps) {
+    return [
+      "<D:response>",
+      `  <D:href>${xmlEscape(href)}</D:href>`,
+      "  <D:propstat>",
+      "    <D:prop>",
+      ...Object.values(supported).map((line) => `      ${line}`),
+      "    </D:prop>",
+      "    <D:status>HTTP/1.1 200 OK</D:status>",
+      "  </D:propstat>",
+      "</D:response>",
+    ].join("\n");
+  }
+
+  const found = [];
+  const missing = [];
+  for (const propName of requestedProps) {
+    if (Object.prototype.hasOwnProperty.call(supported, propName)) {
+      found.push(`      ${supported[propName]}`);
+    } else if (/^[a-z_][a-z0-9._-]*$/i.test(propName)) {
+      missing.push(`      <D:${propName}/>`);
+    }
+  }
+  const parts = ["<D:response>", `  <D:href>${xmlEscape(href)}</D:href>`];
+  if (found.length) {
+    parts.push("  <D:propstat>", "    <D:prop>", ...found, "    </D:prop>", "    <D:status>HTTP/1.1 200 OK</D:status>", "  </D:propstat>");
+  }
+  if (missing.length) {
+    parts.push("  <D:propstat>", "    <D:prop>", ...missing, "    </D:prop>", "    <D:status>HTTP/1.1 404 Not Found</D:status>", "  </D:propstat>");
+  }
+  parts.push("</D:response>");
+  return parts.join("\n");
 }
 
 function buildMultistatusXml(responses) {
@@ -397,23 +440,38 @@ export async function startWebDavMount({
       }
 
       if (method === "PROPFIND") {
-        await readAndValidateXmlBody(req, MAX_XML_BODY_BYTES);
+        const xmlBody = await readAndValidateXmlBody(req, MAX_XML_BODY_BYTES);
+        const requestedProps = parsePropfindRequestedProps(xmlBody);
         const depthRaw = String(req.headers.depth ?? "1").trim().toLowerCase();
-        const depth = depthRaw === "0" ? 0 : 1;
+        const depth = depthRaw === "0" ? 0 : depthRaw === "infinity" ? Infinity : 1;
         const entry = await treeMod.statPath(store, authCtx, vaultPath);
         if (!entry) {
           res.writeHead(404, { ...baseHeaders, "Content-Type": "text/plain; charset=utf-8" });
           res.end("Not found\n");
           return;
         }
+        const MAX_PROPFIND_RESPONSES = 5000;
         const responses = [];
         const rootName = mountPath === "/" ? "/" : treeMod.baseNameVaultPath(mountPath);
-        responses.push(buildPropResponseXml(encodeHrefPath(mountPath, entry.kind === "dir"), rootName, entry));
-        if (entry.kind === "dir" && depth >= 1 && entry.manifest) {
-          for (const ch of entry.manifest.entries) {
-            const chMountPath = mountPath === "/" ? `/${ch.name}` : `${mountPath}/${ch.name}`;
-            responses.push(buildPropResponseXml(encodeHrefPath(chMountPath, ch.kind === "dir"), ch.name, ch));
+        responses.push(buildPropResponseXml(encodeHrefPath(mountPath, entry.kind === "dir"), rootName, entry, requestedProps));
+
+        async function walkPropfind(curMountPath, curVaultPath, curEntry, remainingDepth) {
+          if (curEntry.kind !== "dir" || remainingDepth <= 0 || !curEntry.manifest) return;
+          for (const ch of curEntry.manifest.entries) {
+            if (responses.length >= MAX_PROPFIND_RESPONSES) return;
+            const chMountPath = curMountPath === "/" ? `/${ch.name}` : `${curMountPath}/${ch.name}`;
+            const chVaultPath = mapMountPathToVaultPath(chMountPath);
+            responses.push(buildPropResponseXml(encodeHrefPath(chMountPath, ch.kind === "dir"), ch.name, ch, requestedProps));
+            if (ch.kind === "dir" && remainingDepth > 1) {
+              const subEntry = await treeMod.statPath(store, authCtx, chVaultPath);
+              if (subEntry && subEntry.kind === "dir") {
+                await walkPropfind(chMountPath, chVaultPath, subEntry, remainingDepth === Infinity ? Infinity : remainingDepth - 1);
+              }
+            }
           }
+        }
+        if (entry.kind === "dir" && depth > 0) {
+          await walkPropfind(mountPath, vaultPath, entry, depth);
         }
         const xml = Buffer.from(buildMultistatusXml(responses), "utf8");
         res.writeHead(207, {
@@ -451,9 +509,18 @@ export async function startWebDavMount({
         const rangeHeader = req.headers.range;
         if (rangeHeader && /^bytes=\d*-\d*$/i.test(String(rangeHeader).trim())) {
           const [sStr, eStr] = String(rangeHeader).trim().slice(6).split("-");
+          if (sStr === "" && eStr === "") {
+            res.writeHead(416, {
+              ...baseHeaders,
+              "Content-Range": `bytes */${total}`,
+              "Content-Length": "0",
+            });
+            res.end();
+            return;
+          }
           const start = sStr === "" ? Math.max(0, total - Number(eStr || 0)) : Number(sStr);
           const end = eStr === "" ? total - 1 : Math.min(total - 1, Number(eStr));
-          if (start >= 0 && end >= start && start < total) {
+          if (total > 0 && start >= 0 && end >= start && start < total) {
             const slice = bytes.subarray(start, end + 1);
             res.writeHead(206, {
               ...baseHeaders,
@@ -466,6 +533,13 @@ export async function startWebDavMount({
             res.end(method === "HEAD" ? undefined : Buffer.from(slice));
             return;
           }
+          res.writeHead(416, {
+            ...baseHeaders,
+            "Content-Range": `bytes */${total}`,
+            "Content-Length": "0",
+          });
+          res.end();
+          return;
         }
 
         res.writeHead(200, {
@@ -503,6 +577,12 @@ export async function startWebDavMount({
           return;
         }
         const existed = await runWrite(async () => {
+          const parentMount = treeMod.parentVaultPath(mountPath);
+          const parentVault = mapMountPathToVaultPath(parentMount);
+          const parentStat = await treeMod.statPath(store, authCtx, parentVault);
+          if (!parentStat || parentStat.kind !== "dir") {
+            throw httpError(409, "Conflict: parent directory does not exist");
+          }
           const ex = Boolean(await treeMod.statPath(store, authCtx, vaultPath));
           await applyWrite([{ op: "put", path: vaultPath, bytes: read.bytes }], `WebDAV PUT ${mountPath}`);
           return ex;
@@ -593,14 +673,34 @@ export async function startWebDavMount({
         }
         const destVaultPath = mapMountPathToVaultPath(destMountPath);
         const overwrite = String(req.headers.overwrite || "T").toUpperCase() !== "F";
+        const depthHeader = String(req.headers.depth ?? "infinity").trim().toLowerCase();
         const op = method === "MOVE" ? "mv" : "cp";
 
         const destExisted = await runWrite(async () => {
           const srcStat = await treeMod.statPath(store, authCtx, vaultPath);
           if (!srcStat) throw httpError(404, "Source not found");
+          if (vaultPath === destVaultPath) {
+            return true; // Idempotent self-MOVE/COPY no-op; never stage empty proposal or redundant commit
+          }
+          const destParentMount = treeMod.parentVaultPath(destMountPath);
+          const destParentVault = mapMountPathToVaultPath(destParentMount);
+          const destParentStat = await treeMod.statPath(store, authCtx, destParentVault);
+          if (!destParentStat || destParentStat.kind !== "dir") {
+            throw httpError(409, "Conflict: destination parent directory does not exist");
+          }
           const dstStat = await treeMod.statPath(store, authCtx, destVaultPath);
           const ex = Boolean(dstStat);
           if (ex && !overwrite) throw httpError(412, "Precondition Failed: destination exists");
+          if (method === "COPY" && srcStat.kind === "dir" && depthHeader === "0") {
+            if (ex && dstStat.kind !== "dir") {
+              throw httpError(409, "Conflict: cannot overwrite file with folder");
+            }
+            const muts = ex
+              ? [{ op: "rm", path: destVaultPath, recursive: true }, { op: "mkdir", path: destVaultPath, recursive: false }]
+              : [{ op: "mkdir", path: destVaultPath, recursive: false, strict: true }];
+            await applyWrite(muts, `WebDAV COPY (Depth: 0) ${mountPath} -> ${destMountPath}`);
+            return ex;
+          }
           await applyWrite([{ op, from: vaultPath, to: destVaultPath, overwrite }], `WebDAV ${method} ${mountPath} -> ${destMountPath}`);
           return ex;
         });

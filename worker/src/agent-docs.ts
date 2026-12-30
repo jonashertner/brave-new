@@ -7,7 +7,7 @@
  * browser or via `node brave-cli.mjs mcp` (stdio).
  */
 
-export const VERSION = "2.0.1";
+export const VERSION = "2.0.2";
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 const MAX_MCP_BODY_BYTES = 65536;
 const ID_RE = /^[A-Za-z0-9_-]{12,64}$/;
@@ -914,6 +914,8 @@ export function buildOpenApiSpec(origin: string): Record<string, unknown> {
 export interface RemoteMcpDeps {
   checkEnvelope: (id: string) => Promise<{
     exists: boolean;
+    upstreamError?: boolean;
+    error?: string;
     id?: string;
     burnAfterRead?: boolean;
     expiresAt?: string;
@@ -924,6 +926,8 @@ export interface RemoteMcpDeps {
   }>;
   getRecipientPubkey: (id: string) => Promise<{
     exists: boolean;
+    upstreamError?: boolean;
+    error?: string;
     id?: string;
     label?: string;
     pubSha256?: string;
@@ -1146,6 +1150,20 @@ export async function handleRemoteMcpRpc(
       }
       const blobId = parsedId.id;
       const meta = await deps.checkEnvelope(blobId);
+      if (meta.upstreamError) {
+        return rpcResult(
+          id,
+          toolPayload(
+            {
+              ok: false,
+              retryable: true,
+              id: blobId,
+              error: meta.error || "Upstream metadata storage temporarily unavailable; retry later",
+            },
+            true
+          )
+        );
+      }
       if (!meta.exists) {
         return rpcResult(id, toolPayload({ exists: false, id: blobId, error: "Envelope not found, already burned, or expired" }, false));
       }
@@ -1173,6 +1191,20 @@ export async function handleRemoteMcpRpc(
       }
       const pubId = parsedId.id;
       const pk = await deps.getRecipientPubkey(pubId);
+      if (pk.upstreamError) {
+        return rpcResult(
+          id,
+          toolPayload(
+            {
+              ok: false,
+              retryable: true,
+              id: pubId,
+              error: pk.error || "Upstream public key storage temporarily unavailable; retry later",
+            },
+            true
+          )
+        );
+      }
       if (!pk.exists || !pk.bytes) {
         return rpcResult(id, toolPayload({ exists: false, id: pubId, error: "Recipient public key not found or expired" }, true));
       }
@@ -1209,6 +1241,9 @@ export async function handleRemoteMcpRpc(
     }
 
     if (name === "get_agent_protocol") {
+      if (args.format !== undefined && args.format !== "markdown" && args.format !== "skill" && args.format !== "openapi") {
+        return rpcError(id, -32602, "Invalid params: format must be 'markdown', 'skill', or 'openapi'");
+      }
       const fmt = typeof args.format === "string" ? args.format : "markdown";
       if (fmt === "skill") return rpcResult(id, toolPayload(buildSkillMd(origin)));
       if (fmt === "openapi") return rpcResult(id, toolPayload(buildOpenApiSpec(origin)));

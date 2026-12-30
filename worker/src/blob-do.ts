@@ -3,6 +3,7 @@ import type { BlobRecord, Env, P2pSignalRecord, QuotaCheckResult } from "./env.t
 const STATE_KEY = "blob";
 const P2P_KEY = "p2p";
 const QUOTA_KEY = "quota";
+const ORPHAN_KEY = "orphan_r2_key";
 const BURN_FALLBACK_ALARM_MS = 15 * 60 * 1000;
 const QUOTA_IDLE_TTL_MS = 60 * 60 * 1000;
 const LOWER_HEX64_RE = /^[0-9a-f]{64}$/;
@@ -423,6 +424,30 @@ export class VaultBlobDO implements DurableObject {
       return Response.json(outcome.body, { status: outcome.status });
     }
 
+    // Register an orphaned R2 blob object for guaranteed alarm-backed cleanup after failed /init + rollback
+    if (method === "POST" && pathname === "/orphan-cleanup") {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return Response.json({ ok: false, error: "Malformed JSON" }, { status: 400 });
+      }
+      const r2Key =
+        typeof body === "object" && body !== null && typeof (body as Record<string, unknown>).r2Key === "string"
+          ? ((body as Record<string, unknown>).r2Key as string)
+          : "";
+      if (!r2Key.startsWith("v2/") || r2Key.length > 128) {
+        return Response.json({ ok: false, error: "Invalid orphan r2Key" }, { status: 400 });
+      }
+      await this.ctx.storage.transaction(async (txn) => {
+        const existing = await txn.get<BlobRecord>(STATE_KEY);
+        if (existing) return;
+        await txn.put(ORPHAN_KEY, r2Key);
+        await txn.setAlarm(Date.now() + 5 * 60 * 1000);
+      });
+      return Response.json({ ok: true }, { status: 200 });
+    }
+
     return Response.json({ error: "Not found" }, { status: 404 });
   }
 
@@ -436,8 +461,19 @@ export class VaultBlobDO implements DurableObject {
       await this.ctx.storage.deleteAll();
       return;
     }
+    const orphanR2Key = await this.ctx.storage.get<string>(ORPHAN_KEY);
     const state = await this.ctx.storage.get<BlobRecord>(STATE_KEY);
-    if (!state) return;
+    if (!state) {
+      if (!orphanR2Key) return;
+      try {
+        await this.env.VAULT_BLOBS.delete(orphanR2Key);
+      } catch {
+        await this.ctx.storage.setAlarm(Date.now() + BURN_FALLBACK_ALARM_MS);
+        return;
+      }
+      await this.ctx.storage.deleteAll();
+      return;
+    }
     const now = Date.now();
     const maxDownloads = effectiveMaxDownloads(state);
     const downloads = effectiveDownloads(state);
@@ -446,8 +482,14 @@ export class VaultBlobDO implements DurableObject {
       await this.ctx.storage.setAlarm(state.expiresAtMs);
       return;
     }
-    // Delete R2 before DO storage: throwing on R2 failure triggers automatic retry.
-    await this.env.VAULT_BLOBS.delete(state.r2Key);
+    // Delete R2 before DO storage; schedule an explicit replacement alarm if R2 is unavailable
+    // so outages longer than platform automatic retries never strand expired objects.
+    try {
+      await this.env.VAULT_BLOBS.delete(state.r2Key);
+    } catch {
+      await this.ctx.storage.setAlarm(Date.now() + BURN_FALLBACK_ALARM_MS);
+      return;
+    }
     await this.ctx.storage.deleteAll();
   }
 }
@@ -526,38 +568,43 @@ export class VaultQuotaDO implements DurableObject {
       const minReset = (curMin + 1) * MINUTE_WINDOW_SEC;
 
       if (scope === "blob") {
+        const denials: QuotaCheckResult[] = [];
         if (count > 0 && st.burstCount + count > BLOB_BURST_LIMIT) {
-          return {
+          denials.push({
             allowed: false,
             limit: BLOB_BURST_LIMIT,
             remaining: 0,
             resetSec: burstReset,
             retryAfter: Math.max(1, burstReset - nowSec),
             reason: "Burst rate limit exceeded (max 12 drops per 10 minutes).",
-          };
+          });
         }
         if (count > 0 && st.hourBlobCount + count > BLOB_HOUR_LIMIT) {
-          return {
+          denials.push({
             allowed: false,
             limit: BLOB_HOUR_LIMIT,
             remaining: 0,
             resetSec: hourReset,
             retryAfter: Math.max(1, hourReset - nowSec),
             reason: "Hourly drop limit exceeded (max 40 drops per hour).",
-          };
+          });
         }
         if (
           st.hourBlobBytes + bytes > BLOB_HOUR_BYTES_LIMIT ||
           (bytes === 0 && st.hourBlobBytes >= BLOB_HOUR_BYTES_LIMIT)
         ) {
-          return {
+          denials.push({
             allowed: false,
             limit: BLOB_HOUR_BYTES_LIMIT,
             remaining: 0,
             resetSec: hourReset,
             retryAfter: Math.max(1, hourReset - nowSec),
             reason: "Hourly bandwidth limit exceeded (max 200 MiB per hour).",
-          };
+          });
+        }
+        if (denials.length > 0) {
+          denials.sort((a, b) => (b.retryAfter ?? 0) - (a.retryAfter ?? 0));
+          return denials[0]!;
         }
         st.burstCount += count;
         st.hourBlobCount += count;

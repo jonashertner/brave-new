@@ -57,13 +57,17 @@ function b64UrlEncode(bytes) {
 }
 
 function b64UrlDecode(str) {
-  const c = str.trim().replace(/-/g, '+').replace(/_/g, '/');
-  if (!/^[A-Za-z0-9+/]*=*$/.test(c) || c.length % 4 === 1) {
+  const raw = str.trim();
+  if (!/^[A-Za-z0-9_-]+$/.test(raw) || raw.length % 4 === 1) {
     throw new Error('Invalid share encoding');
   }
+  const c = raw.replace(/-/g, '+').replace(/_/g, '/');
   const bin = atob(c + (c.length % 4 ? '='.repeat(4 - (c.length % 4)) : ''));
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  if (b64UrlEncode(out) !== raw) {
+    throw new Error('Invalid share encoding: non-canonical trailing bits');
+  }
   return out;
 }
 
