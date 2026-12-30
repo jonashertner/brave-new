@@ -55,7 +55,7 @@ export function classifyCliExitCode(err) {
 
 const STRICT_CSP =
   "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; " +
-  "font-src 'self'; connect-src 'self' https://cloudflare-dns.com https://dns.google; manifest-src 'self'; worker-src 'self'; " +
+  "font-src 'self'; connect-src 'self' https://cloudflare-dns.com https://dns.google http://127.0.0.1:* http://localhost:*; manifest-src 'self'; worker-src 'self'; " +
   "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';";
 
 const DISCOVERY_LINK =
@@ -3629,7 +3629,7 @@ USAGE:
   node brave-cli.mjs receive-open <pivault-or-url> --key <key.sec-or-paper-seed> [--key-pass pass] [--pass psk] [--expect-signer words-or-fp] [--out dir] [--json]
   (Aliases: pq-keygen = receive-init, pq-seal = receive-send, pq-open = receive-open)
   node brave-cli.mjs verify-release [--url https://brave.new] [--dns] [--dns-host _release.brave.new] [--github jonashertner/brave-new] [--tag v2.0.2] [--manifest RELEASE-MANIFEST.json] [--integrity integrity.json] [--check-assets] [--json]
-  node brave-cli.mjs fs <init|add|ls|tree|cat|get|mkdir|rm|mv|log|verify|restore|export-offline|import-offline|recover-key|lease|revoke-lease|mount-mcp|proposals|accept-proposal|discard-proposal|sync|mount> [...]
+  node brave-cli.mjs fs <init|add|ls|tree|cat|get|mkdir|rm|mv|log|verify|restore|export-offline|import-offline|recover-key|lease|revoke-lease|ask|mount-mcp|proposals|accept-proposal|discard-proposal|sync|mount> [...]
   (Alias: bravefs = fs)
   node brave-cli.mjs serve [--host 127.0.0.1] [--port 8787] [--data-dir ./data] [--cas-token secret]
   node brave-cli.mjs mcp [--server https://brave.new]

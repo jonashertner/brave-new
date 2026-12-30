@@ -65,7 +65,7 @@ const MLKEM_Q = 3329;
 
 const STRICT_CSP =
   "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; " +
-  "font-src 'self'; connect-src 'self' https://cloudflare-dns.com https://dns.google; manifest-src 'self'; worker-src 'self'; " +
+  "font-src 'self'; connect-src 'self' https://cloudflare-dns.com https://dns.google http://127.0.0.1:* http://localhost:*; manifest-src 'self'; worker-src 'self'; " +
   "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';";
 
 export function getStrictCsp(): string {

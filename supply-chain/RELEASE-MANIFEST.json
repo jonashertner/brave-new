@@ -4,13 +4,13 @@
   "hashAlgorithm": "SHA-256",
   "release": "2.0.2",
   "repo": "jonashertner/brave-new",
-  "releaseRoot": "fe4529b01cad63cfca1920620531c16c7a6f5be1be1934a4fedabd0bb57129bd",
-  "releaseSeal": "SEAL #FE45·29B0",
+  "releaseRoot": "49d86db8c6ac49a82f46cea4dad9ba9595e2c10804178c1657f2a8a81dcd755a",
+  "releaseSeal": "SEAL #49D8·6DB8",
   "integritySchema": "brave.new/integrity/v3",
-  "integrityJsonSha256": "45a091c2ccae4fd424bbc5e78072f11c5c2f589c7e1262fce40aa3e881cb95b6",
+  "integrityJsonSha256": "9da87d97c6f5ed985237f9c91e751643ffe12dae2b9233eb3fffd200a84c6dfb",
   "fileCount": 47,
   "dnsTxtHost": "_release.brave.new",
-  "dnsTxtRecord": "v=bne1; release=2.0.2; sha256=fe4529b01cad63cfca1920620531c16c7a6f5be1be1934a4fedabd0bb57129bd; repo=jonashertner/brave-new",
+  "dnsTxtRecord": "v=bne1; release=2.0.2; sha256=49d86db8c6ac49a82f46cea4dad9ba9595e2c10804178c1657f2a8a81dcd755a; repo=jonashertner/brave-new",
   "canonicalRule": "SHA-256(\"brave.new/release-root/v1\\n\" + sorted_paths.map(p => `${sha256}  ${bytes}  ${p}\\n`).join(\"\"))",
   "files": {
     "/.well-known/agent.json": {
@@ -79,19 +79,19 @@
       "sri": "sha256-PsUdQzk8FHIs0DRRbdH3sasGBEkZMReeZ1OSMuGAv9Q="
     },
     "/brave-cli.mjs": {
-      "bytes": 4145178,
-      "sha256": "642eba967cc4cd9ecdbfb93919c4266cf2ec4743d4772357d3c047cf25c3d984",
-      "sri": "sha256-ZC66lnzEzZ7Nv7k5GcQmbPLsR0PUdyNX08BHzyXD2YQ="
+      "bytes": 4273153,
+      "sha256": "eb912b02f408a12b455ab06f8a66323b589a0bb4a44ab9e527dfc5ecc8d0e79d",
+      "sri": "sha256-65ErAvQIoStFWrBvimYyO1iaC7SkSrnlJ9/F7MjQ550="
     },
     "/brave-new-local.html": {
-      "bytes": 624478,
-      "sha256": "abe216ce15a40630e6e933c188df342677b641123e4090ebed3ee0034e1cddbf",
-      "sri": "sha256-q+IWzhWkBjDm6TPBiN80Jne2QRI+QJDr7T7gA04c3b8="
+      "bytes": 626116,
+      "sha256": "9c03d50c860cf03fdde39551486aa9ab2cb52e8f770c0567bb04c2ccce5cf309",
+      "sri": "sha256-nAPVDIYM8D/d45VRSGqpqyy1Lo93DAVnuwTCzM5c8wk="
     },
     "/bravefs-browser.js": {
-      "bytes": 137149,
-      "sha256": "a6208e26c25b4bb39fb184706aaf44f6cf67f6091c3c669c996fdbf9ce7c25af",
-      "sri": "sha256-piCOJsJbS7OfsYRwaq9E9s9n9gkcPGacmW/b+c58Ja8="
+      "bytes": 150224,
+      "sha256": "c43cee2fb5ff30a95164c22abefa523dcbb9d8f933f4a41b350d59b540cb785f",
+      "sri": "sha256-xDzuL7X/MKlRZMIqvvpSPcu52Pkz9KQbNQ1ZtUDLeF8="
     },
     "/crypto-accel.wasm": {
       "bytes": 3738,
@@ -114,9 +114,9 @@
       "sri": "sha256-JqEj2fB/ntZbTCq5Wq4yDQMnz7p8fTiox58ihGDZjM0="
     },
     "/files.js": {
-      "bytes": 98937,
-      "sha256": "504cb89b85c6101d0e136b13a046e01c4b1b3e6130f44e378dbbafb0efe33c73",
-      "sri": "sha256-UEy4m4XGEB0OE2sToEbgHEsbPmEw9E43jbuvsO/jPHM="
+      "bytes": 145152,
+      "sha256": "5fbf4dbacaf7902e92b0358804efaa9b91d9307f63487edb7c2f726c8ac1d144",
+      "sri": "sha256-X79Nusr3kC6SsDWIBO+qm5HZMH9jSH7bfC9ybIrB0UQ="
     },
     "/frodokem1344.js": {
       "bytes": 15736,
@@ -229,9 +229,9 @@
       "sri": "sha256-Heq+q2DM4NcbPow72AfdCO3iAzaofrSuM0uZrK+zwt4="
     },
     "/views.css": {
-      "bytes": 38395,
-      "sha256": "a906771f3f9026824cba295b7fb0259f4d1ddf6139e918cf927d73e0989182dd",
-      "sri": "sha256-qQZ3Hz+QJoJMuilbf7Aln00d32E56RjPkn1z4JiRgt0="
+      "bytes": 40033,
+      "sha256": "8a01d95b7fff830c102a753a96c36f107d1c0f09a652e98ee5b420026c931444",
+      "sri": "sha256-igHZW3//gwwQKnU6lsNvEH0cDwmmUumO5bQgAmyTFEQ="
     },
     "/wasm-accel.js": {
       "bytes": 10031,

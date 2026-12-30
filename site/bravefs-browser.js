@@ -2689,6 +2689,50 @@ async function unpackOfflineArchivePayload(buf) {
   return { meta, files, dirs };
 }
 
+export async function readSubtreeFiles(store, authContext, subtreePath = "/", { maxTotalBytes = Infinity } = {}) {
+  const normScope = normalizeVaultPath(subtreePath);
+  const ctx = await resolveAuthRoot(store, authContext, normScope);
+  const start = await lookupReadEntry(store, ctx.rootObjId, ctx.rootReadKeyHex, ctx.relPath, ctx.vaultId);
+  if (!start || start.kind !== "dir") throw new Error(`Folder not found: ${normScope}`);
+  const flat = await flattenReadableTree(store, start.objId, start.readKey, "/", { expectedVaultId: ctx.vaultId });
+  const files = [];
+  let totalBytes = 0;
+  try {
+    for (const [relPath, entry] of [...flat.files.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const nextTotal = totalBytes + Number(entry.size || 0);
+      if (Number.isFinite(maxTotalBytes) && nextTotal > maxTotalBytes) {
+        throw new Error(`Folder exceeds the ${maxTotalBytes} byte limit`);
+      }
+      const bytes = await getFileObject(store, entry);
+      totalBytes += bytes.byteLength;
+      if (Number.isFinite(maxTotalBytes) && totalBytes > maxTotalBytes) {
+        bytes.fill(0);
+        throw new Error(`Folder exceeds the ${maxTotalBytes} byte limit`);
+      }
+      const cleanRel = relPath.replace(/^\/+/, "");
+      files.push({
+        path: normScope === "/" ? relPath : joinVaultPath(normScope, cleanRel),
+        relPath: cleanRel,
+        bytes,
+        size: bytes.byteLength,
+        mtime: entry.mtime || 0,
+        mime: entry.mime || guessMime(cleanRel),
+      });
+    }
+    return {
+      vaultId: ctx.vaultId,
+      headSnapId: ctx.headSnapId || (authContext.baseSnapId || "0".repeat(64)),
+      subtreePath: normScope,
+      dirs: [...flat.dirs].sort(),
+      files,
+      totalBytes,
+    };
+  } catch (err) {
+    for (const f of files) f.bytes?.fill(0);
+    throw err;
+  }
+}
+
 export async function exportSubtreeOffline(store, authContext, { subtreePath = "/", format = "bundle", passphrase = "", argon2Profile = 1 } = {}) {
   const ctx = await resolveAuthRoot(store, authContext, subtreePath);
   const start = await lookupReadEntry(store, ctx.rootObjId, ctx.rootReadKeyHex, ctx.relPath, ctx.vaultId);
@@ -3100,6 +3144,342 @@ export class DirectoryHandleStore {
     if (!this.readOnly) {
       await this.deleteProposal(snapId);
     }
+  }
+}
+
+// ===========================================================================
+// Persistent Browser IndexedDB Store (Encrypted CAS objects & signed heads only;
+// keys are NEVER stored in IndexedDB)
+// ===========================================================================
+
+const IDB_NAME = "bravefs-browser-v1";
+const IDB_VERSION = 1;
+const IDB_STORES = ["slots", "objects", "snaps", "heads", "proposals", "deletedProposals"];
+
+export function isIndexedDbAvailable() {
+  try {
+    return typeof indexedDB !== "undefined" && typeof indexedDB.open === "function";
+  } catch {
+    return false;
+  }
+}
+
+function openBraveFsDb() {
+  return new Promise((resolve, reject) => {
+    if (!isIndexedDbAvailable()) {
+      reject(new Error("Browser IndexedDB storage is unavailable"));
+      return;
+    }
+    const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      for (const s of IDB_STORES) {
+        if (!db.objectStoreNames.contains(s)) db.createObjectStore(s);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("Could not open browser storage"));
+  });
+}
+
+function idbReq(req) {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("Browser storage request failed"));
+  });
+}
+
+function idbTxDone(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error("Browser storage transaction failed"));
+    tx.onabort = () => reject(tx.error || new Error("Browser storage transaction aborted"));
+  });
+}
+
+function makeSlotId() {
+  const b = randomBytes(12);
+  return bytesToHex(b);
+}
+
+export class IndexedDbStore {
+  constructor(slotId = makeSlotId(), { name = "Private folders" } = {}) {
+    if (!/^[0-9a-f]{8,64}$/.test(String(slotId || ""))) {
+      throw new Error("Invalid browser storage slot ID");
+    }
+    this.kind = "indexeddb";
+    this.slotId = String(slotId);
+    this.name = String(name || "Private folders").slice(0, 64);
+    this.readOnly = false;
+    this._prefix = `${this.slotId}:`;
+  }
+
+  _k(id) {
+    return this._prefix + id;
+  }
+
+  async _touchSlot(db) {
+    const tx = db.transaction("slots", "readwrite");
+    tx.objectStore("slots").put({ slotId: this.slotId, name: this.name, updatedAt: new Date().toISOString() }, this.slotId);
+    await idbTxDone(tx);
+  }
+
+  async setName(name) {
+    this.name = String(name || "Private folders").slice(0, 64);
+    const db = await openBraveFsDb();
+    try {
+      await this._touchSlot(db);
+    } finally {
+      db.close();
+    }
+  }
+
+  static async listSavedVaults() {
+    if (!isIndexedDbAvailable()) return [];
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction(["slots", "heads"], "readonly");
+      const slotVals = await idbReq(tx.objectStore("slots").getAll());
+      const out = [];
+      for (const s of slotVals || []) {
+        if (!s?.slotId) continue;
+        const head = await idbReq(tx.objectStore("heads").get(`${s.slotId}:main`));
+        if (head && HEX64_RE.test(String(head))) {
+          out.push({ slotId: s.slotId, name: s.name || "Private folders", updatedAt: s.updatedAt || "" });
+        }
+      }
+      out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+      return out;
+    } finally {
+      db.close();
+    }
+  }
+
+  static async deleteSavedVault(slotId) {
+    if (!isIndexedDbAvailable() || !/^[0-9a-f]{8,64}$/.test(String(slotId || ""))) return;
+    const prefix = `${slotId}:`;
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction(IDB_STORES, "readwrite");
+      tx.objectStore("slots").delete(slotId);
+      for (const storeName of ["objects", "snaps", "heads", "proposals", "deletedProposals"]) {
+        const os = tx.objectStore(storeName);
+        const keys = await idbReq(os.getAllKeys());
+        for (const k of keys || []) {
+          if (typeof k === "string" && k.startsWith(prefix)) os.delete(k);
+        }
+      }
+      await idbTxDone(tx);
+    } finally {
+      db.close();
+    }
+  }
+
+  async _listPrefixKeys(storeName) {
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction(storeName, "readonly");
+      const keys = await idbReq(tx.objectStore(storeName).getAllKeys());
+      const out = [];
+      for (const k of keys || []) {
+        if (typeof k === "string" && k.startsWith(this._prefix)) {
+          out.push(k.slice(this._prefix.length));
+        }
+      }
+      return out.sort();
+    } finally {
+      db.close();
+    }
+  }
+
+  async putObj(id, bytes) {
+    assertHex64(id, "object ID");
+    const b = bytes instanceof Uint8Array ? new Uint8Array(bytes) : new Uint8Array(bytes);
+    if (b.byteLength > MAX_CAS_OBJ_BYTES) throw new Error("Object exceeds 64 MiB cap");
+    const actual = await contentAddressHex(b);
+    if (!ctStrEq(actual, id)) throw new Error("Object content-address mismatch");
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction(["objects", "slots"], "readwrite");
+      const os = tx.objectStore("objects");
+      const existing = await idbReq(os.getKey(this._k(id)));
+      if (existing === undefined) os.put(b, this._k(id));
+      tx.objectStore("slots").put({ slotId: this.slotId, name: this.name, updatedAt: new Date().toISOString() }, this.slotId);
+      await idbTxDone(tx);
+      return id;
+    } finally {
+      db.close();
+    }
+  }
+
+  async getObj(id) {
+    assertHex64(id, "object ID");
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction("objects", "readonly");
+      const val = await idbReq(tx.objectStore("objects").get(this._k(id)));
+      return val ? new Uint8Array(val) : null;
+    } finally {
+      db.close();
+    }
+  }
+
+  async hasObj(id) {
+    assertHex64(id, "object ID");
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction("objects", "readonly");
+      const k = await idbReq(tx.objectStore("objects").getKey(this._k(id)));
+      return k !== undefined;
+    } finally {
+      db.close();
+    }
+  }
+
+  async listObjs() { return this._listPrefixKeys("objects"); }
+
+  async putSnap(id, bytes) {
+    assertHex64(id, "snapshot ID");
+    const b = bytes instanceof Uint8Array ? new Uint8Array(bytes) : new Uint8Array(bytes);
+    if (b.byteLength > MAX_CAS_SNAP_BYTES) throw new Error("Snapshot exceeds 4 MiB cap");
+    const actual = await contentAddressHex(b);
+    if (!ctStrEq(actual, id)) throw new Error("Snapshot content-address mismatch");
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction(["snaps", "slots"], "readwrite");
+      const os = tx.objectStore("snaps");
+      const existing = await idbReq(os.getKey(this._k(id)));
+      if (existing === undefined) os.put(b, this._k(id));
+      tx.objectStore("slots").put({ slotId: this.slotId, name: this.name, updatedAt: new Date().toISOString() }, this.slotId);
+      await idbTxDone(tx);
+      return id;
+    } finally {
+      db.close();
+    }
+  }
+
+  async getSnap(id) {
+    assertHex64(id, "snapshot ID");
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction("snaps", "readonly");
+      const val = await idbReq(tx.objectStore("snaps").get(this._k(id)));
+      return val ? new Uint8Array(val) : null;
+    } finally {
+      db.close();
+    }
+  }
+
+  async hasSnap(id) {
+    assertHex64(id, "snapshot ID");
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction("snaps", "readonly");
+      const k = await idbReq(tx.objectStore("snaps").getKey(this._k(id)));
+      return k !== undefined;
+    } finally {
+      db.close();
+    }
+  }
+
+  async listSnaps() { return this._listPrefixKeys("snaps"); }
+
+  async getHead(ref = "main") {
+    assertRefName(ref);
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction("heads", "readonly");
+      const val = await idbReq(tx.objectStore("heads").get(this._k(ref)));
+      return val && HEX64_RE.test(String(val)) ? String(val) : null;
+    } finally {
+      db.close();
+    }
+  }
+
+  async getHeads() {
+    const refs = await this._listPrefixKeys("heads");
+    const out = {};
+    for (const r of refs) {
+      if (REF_NAME_RE.test(r)) {
+        const id = await this.getHead(r);
+        if (id) out[r] = id;
+      }
+    }
+    return out;
+  }
+
+  async putHead(ref, snapId, opts = {}) {
+    assertRefName(ref);
+    assertHex64(snapId, "head snapId");
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction(["heads", "slots"], "readwrite");
+      const hs = tx.objectStore("heads");
+      if (opts && Object.prototype.hasOwnProperty.call(opts, "expectedPrevSnapId")) {
+        const curRaw = await idbReq(hs.get(this._k(ref)));
+        const cur = curRaw && HEX64_RE.test(String(curRaw)) ? String(curRaw) : null;
+        const exp = opts.expectedPrevSnapId;
+        const matches = exp === null ? cur === null : (typeof exp === "string" && cur !== null && ctStrEq(cur, exp));
+        if (!matches) {
+          const err = new Error(`Head conflict on ${ref}`);
+          err.code = "CAS_CONFLICT";
+          tx.abort();
+          throw err;
+        }
+      }
+      hs.put(snapId, this._k(ref));
+      tx.objectStore("slots").put({ slotId: this.slotId, name: this.name, updatedAt: new Date().toISOString() }, this.slotId);
+      await idbTxDone(tx);
+      return snapId;
+    } finally {
+      db.close();
+    }
+  }
+
+  async putProposal(snapId) {
+    assertHex64(snapId, "proposal snapId");
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction(["proposals", "deletedProposals"], "readwrite");
+      tx.objectStore("deletedProposals").delete(this._k(snapId));
+      tx.objectStore("proposals").put(1, this._k(snapId));
+      await idbTxDone(tx);
+      return snapId;
+    } finally {
+      db.close();
+    }
+  }
+
+  async listProposals() { return this._listPrefixKeys("proposals"); }
+
+  async deleteProposal(snapId) {
+    assertHex64(snapId, "proposal snapId");
+    const db = await openBraveFsDb();
+    try {
+      const tx = db.transaction(["proposals", "deletedProposals"], "readwrite");
+      tx.objectStore("proposals").delete(this._k(snapId));
+      tx.objectStore("deletedProposals").put(1, this._k(snapId));
+      await idbTxDone(tx);
+    } finally {
+      db.close();
+    }
+  }
+
+  async listDeletedProposals() { return this._listPrefixKeys("deletedProposals"); }
+  async markProposalDeleted(snapId) { return this.deleteProposal(snapId); }
+
+  async copyToStore(targetStore, { overwrite = false } = {}) {
+    if (!overwrite) {
+      const existingHead = await targetStore.getHead("main");
+      if (existingHead) {
+        throw new Error("Selected folder already contains private folders. Choose an empty folder.");
+      }
+    }
+    for (const id of await this.listObjs()) await targetStore.putObj(id, await this.getObj(id));
+    for (const id of await this.listSnaps()) await targetStore.putSnap(id, await this.getSnap(id));
+    const heads = await this.getHeads();
+    for (const [ref, id] of Object.entries(heads)) await targetStore.putHead(ref, id);
+    for (const id of await this.listProposals()) await targetStore.putProposal(id);
   }
 }
 

@@ -147,7 +147,7 @@ const bneWebDavSrc = wrapEsModule(readRoot("protocol/bne-webdav.mjs"), "BNE_WEBD
 ]);
 
 const vaultCliSrc = wrapEsModule(readRoot("scripts/vault-cli.mjs"), "VAULT_CLI", [
-  "runScopedVaultMcpServer", "runVaultCli",
+  "validateAiEndpointUrl", "runScopedVaultMcpServer", "runVaultCli",
 ]);
 
 const EMBED_FILES = [
@@ -244,6 +244,7 @@ const out = `#!/usr/bin/env node
  */
 
 import crypto from "node:crypto";
+import dns from "node:dns";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";

@@ -61,6 +61,11 @@ const GITHUB_API_ALLOWED_FILES = new Set([
   path.join(ROOT, "supply-chain/verify-release-oob.mjs"),
 ]);
 
+// Files permitted to contact strictly loopback local AI servers (Ollama / LM Studio / MLX)
+const LOOPBACK_AI_ALLOWED_FILES = new Set([
+  path.join(SITE, "files.js"),
+]);
+
 const ALL_PROJECT_FILES = [
   ...HOSTED_BROWSER_FILES.map((f) => path.join(SITE, f)),
   path.join(SITE, "brave-new-local.html"),
@@ -147,12 +152,17 @@ test("Strict CSP hygiene: 0 inline style=, 0 inline <script>, 0 on*=, scoped DoH
     let scrubbed = s
       .replace(/http:\/\/www\.w3\.org\/2000\/svg/g, "")
       .replace(/https:\/\/jhertner\.com/g, "")
-      .replace(/https:\/\/brave\.new\/(?:og\.jpg)?/g, "")
+      .replace(/https:\/\/brave\.new(?:\/og\.jpg|\/)?/g, "")
       .replace(/https:\/\/github\.com\/jonashertner\/brave-new/g, "");
     if (DOH_ALLOWED_FILES.has(full)) {
       scrubbed = scrubbed
         .replace(/https:\/\/cloudflare-dns\.com\/dns-query/g, "")
         .replace(/https:\/\/dns\.google\/resolve/g, "");
+    }
+    if (LOOPBACK_AI_ALLOWED_FILES.has(full)) {
+      scrubbed = scrubbed
+        .replace(/http:\/\/127\.0\.0\.1(?::\d+)?/g, "")
+        .replace(/http:\/\/localhost(?::\d+)?/g, "");
     }
     assert.equal(/https?:\/\//i.test(scrubbed), false, `Disallowed URL found in site/${f}`);
   }
@@ -357,9 +367,9 @@ test("Open-source repo files (MIT LICENSE, .gitignore, README.md) and PWA / soci
   assert.match(readme, /X448/);
   assert.match(readme, /Shamir/i);
 
-  // Verify site/_headers matches strict v1.0.0 CSP (wasm-unsafe-eval + scoped DoH connect-src), Early Hints & edge caching rules
+  // Verify site/_headers matches strict v1.0.0 CSP (wasm-unsafe-eval + scoped DoH + loopback local AI connect-src), Early Hints & edge caching rules
   const hdrs = fs.readFileSync(path.join(SITE, "_headers"), "utf8");
-  assert.match(hdrs, /default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https:\/\/cloudflare-dns\.com https:\/\/dns\.google; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';/);
+  assert.match(hdrs, /default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https:\/\/cloudflare-dns\.com https:\/\/dns\.google http:\/\/127\.0\.0\.1:\* http:\/\/localhost:\*; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';/);
   assert.match(hdrs, /Link: <\/styles\.css>; rel=preload; as=style, <\/art-seeds\.avif>; rel=preload; as=image, <\/api\/openapi\.json>; rel="service-desc", <\/llms\.txt>; rel="describedby", <\/\.well-known\/agent\.json>; rel="https:\/\/a2a-protocol\.org\/rel\/agent-card"/);
   assert.match(hdrs, /Strict-Transport-Security: max-age=31536000; includeSubDomains; preload/);
   assert.match(hdrs, /Referrer-Policy: no-referrer/);
