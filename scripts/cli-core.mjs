@@ -11,7 +11,7 @@
  *   5. mcp         Local zero-knowledge stdio MCP JSON-RPC 2.0 server (7 local crypto tools)
  */
 
-const VERSION = "2.0.2";
+const VERSION = "2.0.3";
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 const DEFAULT_SERVER = "https://brave.new";
 const ENC = new TextEncoder();
@@ -3628,7 +3628,7 @@ USAGE:
   node brave-cli.mjs receive-send <pubkey-or-to-url> [--note text] [--file path] [--pass psk] [--kdf argon2id|pbkdf2] [--sign-pq [key.json]] [--sign [key.json]] [--legacy-v1] [--out file.pivault] [--upload] [--burn|--24h|--7d] [--server url] [--json]
   node brave-cli.mjs receive-open <pivault-or-url> --key <key.sec-or-paper-seed> [--key-pass pass] [--pass psk] [--expect-signer words-or-fp] [--out dir] [--json]
   (Aliases: pq-keygen = receive-init, pq-seal = receive-send, pq-open = receive-open)
-  node brave-cli.mjs verify-release [--url https://brave.new] [--dns] [--dns-host _release.brave.new] [--github jonashertner/brave-new] [--tag v2.0.2] [--manifest RELEASE-MANIFEST.json] [--integrity integrity.json] [--check-assets] [--json]
+  node brave-cli.mjs verify-release [--url https://brave.new] [--dns] [--dns-host _release.brave.new] [--github jonashertner/brave-new] [--tag v2.0.3] [--manifest RELEASE-MANIFEST.json] [--integrity integrity.json] [--check-assets] [--json]
   node brave-cli.mjs fs <init|add|ls|tree|cat|get|mkdir|rm|mv|log|verify|restore|export-offline|import-offline|recover-key|lease|revoke-lease|ask|mount-mcp|proposals|accept-proposal|discard-proposal|sync|mount> [...]
   (Alias: bravefs = fs)
   node brave-cli.mjs serve [--host 127.0.0.1] [--port 8787] [--data-dir ./data] [--cas-token secret]

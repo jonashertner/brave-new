@@ -1,7 +1,7 @@
 {
   "name": "brave.new",
   "short_name": "brave.new",
-  "description": "Private by math. Gone when read. Seal any file or note inside your browser.",
+  "description": "Private by math. Encrypted notes, files, and AI on your terms inside your browser.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

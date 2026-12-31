@@ -316,7 +316,7 @@ export function mountMethodRoom(mount, { st, onOpenVerify, onOpenLocal } = {}) {
   mount.append(
     el("div", { class: "method-head" },
       el("div", {},
-        el("p", { class: "eyebrow mono", text: "Method · v2.0.2" }),
+        el("p", { class: "eyebrow mono", text: "Method · v2.0.3" }),
         el("h1", { class: "purpose-title", text: "How brave.new works" })
       )
     ),
