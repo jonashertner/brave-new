@@ -1006,3 +1006,23 @@ test("Strictly air-gapped zero-network stdio MCP tools (seal_offline_html, open_
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("CLI hosted seal rejects plaintext over the 50 MiB limit before upload", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "brave-cli-oversize-"));
+  const server = createLocalServer({ dataDir: path.join(tmp, "data") });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const oversize = path.join(tmp, "oversize.bin");
+  try {
+    fs.writeFileSync(oversize, "");
+    fs.truncateSync(oversize, 50 * 1024 * 1024 + 1);
+    const hosted = await runCli(["seal", "--file", oversize, "--burn", "--server", base, "--json"]);
+    assert.equal(hosted.code, 2, hosted.stderr);
+    assert.match(hosted.stderr, /50 MB hosted limit/);
+    const health = await fetch(`${base}/api/v1/health`);
+    assert.equal(health.status, 200);
+  } finally {
+    server.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

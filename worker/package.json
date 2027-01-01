@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Zero-knowledge ephemeral encrypted-drop Worker and MCP relay for brave.new",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --infer-origin-from-routes=false",
     "typecheck": "tsc --noEmit",
     "types": "wrangler types",
     "build:wasm": "node ../scripts/build-wasm.mjs",

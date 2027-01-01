@@ -17,6 +17,7 @@ const DEFAULT_SERVER = "https://brave.new";
 const ENC = new TextEncoder();
 const DEC = new TextDecoder();
 const MAX_BLOB_BYTES = 60 * 1024 * 1024;
+const MAX_HOSTED_PLAIN_BYTES = 50 * 1024 * 1024;
 const MAX_CAS_OBJ_BYTES = 64 * 1024 * 1024;
 const MIN_BLOB_BYTES = 87;
 const MIN_PIVAULT_BYTES = 19676;
@@ -573,6 +574,10 @@ async function resolveSignerIdentity(signOpt, pqSign = false) {
 async function opSealSymmetric({ note = "", filePaths = [], mode = "burn", passphrase = "", kdf = "argon2id", argon2Profile = 1, dualCipher = true, sign = null, signPq = false, offlineOut = null, server = DEFAULT_SERVER }) {
   const files = readFilesFromPaths(filePaths);
   if (!note && files.length === 0) throw new Error("Provide a note (or stdin) or at least one file");
+  const originalBytes = ENC.encode(note).byteLength + files.reduce((a, f) => a + f.bytes.byteLength, 0);
+  if (!offlineOut && originalBytes > MAX_HOSTED_PLAIN_BYTES) {
+    throw new CliError("Exceeds the 50 MB hosted limit (nothing was uploaded). Use direct transfer or save an offline .html file.", 2);
+  }
   const signer = await resolveSignerIdentity(sign, signPq);
   const auth = signer ? await SAFETY_AUTH.signEnvelopeAuth({ note, files }, signer, { cryptoEngine: ENGINE }) : null;
   const rawPlain = BNE2.packEnvelope({ note, files, auth });
@@ -608,6 +613,11 @@ async function opSealSymmetric({ note = "", filePaths = [], mode = "burn", passp
     const burnAfterRead = mode === "burn";
     const ttl = TTL_BY_MODE[mode] || DEFAULT_TTL;
     const sealed = await BNE2.sealSymmetric(rawPlain, { offline: false, passphrase, ...kdfOpts });
+    if (sealed.ciphertext.byteLength > MAX_BLOB_BYTES) {
+      sealed.ciphertext.fill(0);
+      sealed.keyBytes?.fill(0);
+      throw new CliError("Encrypted payload exceeds the 60 MiB hosted limit (nothing was uploaded). Save an offline .html file instead.", 2);
+    }
     const base = normalizeServer(server);
     const res = await fetch(`${base}/api/v1/blobs`, {
       method: "POST",
@@ -1069,6 +1079,10 @@ async function verifyPrekeySig(signerPubHex, pubSha256, prekeyId, prekeyPubBytes
 async function opPqSeal({ recipient, note = "", filePaths = [], passphrase = "", kdf = "argon2id", argon2Profile = 1, sign = null, signPq = false, legacyV1 = false, outPath = null, upload = false, mode = "burn", server = DEFAULT_SERVER }) {
   const files = readFilesFromPaths(filePaths);
   if (!note && files.length === 0) throw new CliError("Provide a note (or stdin) or at least one file", 2);
+  const originalBytes = ENC.encode(note).byteLength + files.reduce((a, f) => a + f.bytes.byteLength, 0);
+  if ((upload || !outPath) && originalBytes > MAX_HOSTED_PLAIN_BYTES) {
+    throw new CliError("Exceeds the 50 MB hosted limit (nothing was uploaded). Save a local .pivault file instead.", 2);
+  }
   const signer = await resolveSignerIdentity(sign, signPq);
   let pubBytes;
   let effectiveServer = normalizeServer(server);
@@ -3835,8 +3849,11 @@ export async function cliMain(argv = process.argv.slice(2)) {
     const port = Number(flags.port || process.env.PORT || 8787);
     const casToken = flags["cas-token"] || process.env.BRAVE_CAS_TOKEN || "";
     const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
-    if (!isLoopback && !casToken) {
-      process.stderr.write("WARNING: Binding /cas/* to a non-loopback host without --cas-token leaves CAS writes unauthenticated. Set --cas-token or BRAVE_CAS_TOKEN.\n");
+    if (!isLoopback) {
+      process.stderr.write("WARNING: Binding the local server to a non-loopback host exposes unauthenticated blob, pubkey, P2P, and /mcp APIs. Keep serve on loopback unless a reverse proxy authenticates callers.\n");
+      if (!casToken) {
+        process.stderr.write("WARNING: Binding /cas/* to a non-loopback host without --cas-token leaves CAS writes unauthenticated. Set --cas-token or BRAVE_CAS_TOKEN.\n");
+      }
     }
     const srv = createLocalServer({ dataDir: flags["data-dir"] || null, casToken });
     await new Promise((resolve) => srv.listen(port, host, resolve));

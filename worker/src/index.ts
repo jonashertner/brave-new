@@ -173,9 +173,26 @@ function hasInvalidBinaryContentType(req: Request): boolean {
   return media !== "" && media !== "application/octet-stream";
 }
 
+function hostnameFromHostHeader(raw: string | null): string {
+  if (!raw) return "";
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    return end > 1 ? trimmed.slice(1, end) : trimmed;
+  }
+  return trimmed.split(":")[0] ?? "";
+}
+
 function isLocalHostname(hostname: string): boolean {
   const h = hostname.toLowerCase();
-  return h === "localhost" || h === "127.0.0.1" || h.endsWith(".test");
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".test");
+}
+
+function isLocalRequest(request: Request, url: URL): boolean {
+  if (isLocalHostname(url.hostname)) return true;
+  if (isLocalHostname(hostnameFromHostHeader(request.headers.get("host")))) return true;
+  const cfIp = (request.headers.get("cf-connecting-ip") ?? "").trim().toLowerCase();
+  return cfIp === "127.0.0.1" || cfIp === "::1" || cfIp === "localhost";
 }
 
 function u16LE(b: Uint8Array, o: number): number {
@@ -1664,8 +1681,12 @@ export default {
     const { pathname, origin } = url;
     const method = request.method;
 
-    // Enforce HTTPS via 301 redirect for all non-local hostnames.
-    if (url.protocol === "http:" && !isLocalHostname(url.hostname)) {
+    // Enforce HTTPS via 301 redirect for public Cloudflare HTTP requests.
+    // Skip local Host values and requests that did not arrive through Cloudflare
+    // (wrangler dev rewrites request.url to the custom domain, which otherwise
+    // 301s http://127.0.0.1 back to itself).
+    const viaCloudflare = Boolean(request.headers.get("cf-ray") || request.headers.get("cf-connecting-ip"));
+    if (url.protocol === "http:" && viaCloudflare && !isLocalRequest(request, url)) {
       const httpsUrl = new URL(url.toString());
       httpsUrl.protocol = "https:";
       return withSecurityHeaders(

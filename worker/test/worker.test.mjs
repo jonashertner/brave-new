@@ -439,9 +439,17 @@ test("Worker anti-preview GET + pre-break ciphertextSha256 in /meta + atomic bur
 
 test("Worker security controls: HTTPS redirect, PIVPUB01 validation rejecting secret keys, dormant stubs", async () => {
   const { env, ctx } = createMockEnv();
-  const redir = await worker.fetch(new Request("http://brave.new/s/abcdefghijkl1234"), env, ctx);
+  const redir = await worker.fetch(new Request("http://brave.new/s/abcdefghijkl1234", { headers: { "CF-Connecting-IP": "203.0.113.9", "CF-Ray": "audit-test" } }), env, ctx);
   assert.equal(redir.status, 301);
   assert.equal(redir.headers.get("location"), "https://brave.new/s/abcdefghijkl1234");
+  const localDev = await worker.fetch(new Request("http://brave.new/api/v1/health"), env, ctx);
+  assert.equal(localDev.status, 200, "local HTTP without Cloudflare edge headers must not redirect-loop");
+  const loopback = await worker.fetch(new Request("http://127.0.0.1:8788/api/v1/health"), env, ctx);
+  assert.equal(loopback.status, 200);
+  const spoofedLocalHost = await worker.fetch(new Request("http://brave.new/api/v1/health", { headers: { Host: "127.0.0.1:8788", "CF-Ray": "audit-test" } }), env, ctx);
+  assert.equal(spoofedLocalHost.status, 200, "local Host header must skip HTTPS redirect even if request.url was rewritten");
+  const wranglerLoopbackIp = await worker.fetch(new Request("http://brave.new/api/v1/health", { headers: { Host: "brave.new", "CF-Connecting-IP": "127.0.0.1" } }), env, ctx);
+  assert.equal(wranglerLoopbackIp.status, 200, "wrangler local CF-Connecting-IP loopback must skip HTTPS redirect");
 
   const kp = engine.pivaultKeyGen();
   assert.equal((await worker.fetch(new Request("https://brave.new/api/v1/pubkeys", { method: "POST", body: kp.secFile }), env, ctx)).status, 400);

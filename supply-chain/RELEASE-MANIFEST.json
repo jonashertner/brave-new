@@ -4,13 +4,13 @@
   "hashAlgorithm": "SHA-256",
   "release": "2.0.3",
   "repo": "jonashertner/brave-new",
-  "releaseRoot": "76b36acaf7379c087d453edee20e56e23071696de56c3d123ff0c0e35457e5a0",
-  "releaseSeal": "SEAL #76B3·6ACA",
+  "releaseRoot": "ad5cd41ecba150cf8cac5dac8350b5f1aaa3750158cf5d2b557dacbb6414f3b9",
+  "releaseSeal": "SEAL #AD5C·D41E",
   "integritySchema": "brave.new/integrity/v3",
-  "integrityJsonSha256": "052e6cba8ee7e00cff1e6edc3430baff240930791066ee66e774f3019c71fb87",
+  "integrityJsonSha256": "a1f30f8bbeb29629cca8b13502ce0d27434d70fc72d90f422c762e6916727cb1",
   "fileCount": 47,
   "dnsTxtHost": "_release.brave.new",
-  "dnsTxtRecord": "v=bne1; release=2.0.3; sha256=76b36acaf7379c087d453edee20e56e23071696de56c3d123ff0c0e35457e5a0; repo=jonashertner/brave-new",
+  "dnsTxtRecord": "v=bne1; release=2.0.3; sha256=ad5cd41ecba150cf8cac5dac8350b5f1aaa3750158cf5d2b557dacbb6414f3b9; repo=jonashertner/brave-new",
   "canonicalRule": "SHA-256(\"brave.new/release-root/v1\\n\" + sorted_paths.map(p => `${sha256}  ${bytes}  ${p}\\n`).join(\"\"))",
   "files": {
     "/.well-known/agent.json": {
@@ -79,9 +79,9 @@
       "sri": "sha256-PsUdQzk8FHIs0DRRbdH3sasGBEkZMReeZ1OSMuGAv9Q="
     },
     "/brave-cli.mjs": {
-      "bytes": 4238861,
-      "sha256": "47576f10ab7adbd5099af9fac387816eadd3f0ae9a0375278c59f33cdfa96a89",
-      "sri": "sha256-R1dvEKt629UJmvn6w4eBbq3T8K6aA3UnjFnzPN+paok="
+      "bytes": 4240027,
+      "sha256": "d9ee786f0a22f8f31374b2c3b225680cd6a66afd9173d9c84305aaf7c2db9604",
+      "sri": "sha256-2e54bwoi+PMTdLLDsiVoDNamav2Rc9nIQwWq98LblgQ="
     },
     "/brave-new-local.html": {
       "bytes": 625913,
