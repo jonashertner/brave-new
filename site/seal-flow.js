@@ -818,7 +818,7 @@ export async function loadRoomView(kind, ctx) {
   if (kind === "receive") {
     setView("receive");
     if (!id) goHome();
-    const k = id ? `to:${id}` : "hub";
+    const k = id ? `to:${id}:${location.hash || ""}` : "hub";
     if (st.recvKey === k && st.recvCtrl) {
       if (k === "hub" && (focusOpen || focusSend)) st.recvCtrl.setSub?.(focusOpen ? "unlock" : "send");
       return;

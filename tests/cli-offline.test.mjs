@@ -1,6 +1,7 @@
 // Run after node scripts/build-cli.mjs with node --test tests/cli-offline.test.mjs.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,64 +120,81 @@ test("MCP will not replace an existing note or claim a hosted drop with an occup
   assert.equal(readFileSync(old, "utf8"), "keep");
 });
 
-test("Only one-read hosted links request a prekey. Saved files and timed links use the reusable recipient key", (t) => {
+test("Only pinned one-read hosted links request a prekey. Unpinned links, saved files, and timed links use the reusable recipient key", (t) => {
   const { dir, json } = fixture(t);
   json("receive-init", "--out", "recipient.sec", "--pub", "recipient.pub");
+  const { publicKey } = generateKeyPairSync("ed25519");
+  const signerPubHex = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+  const pubSha = createHash("sha256").update(readFileSync(join(dir, "recipient.pub"))).digest("hex");
+  const pinB64 = createHash("sha256").update(`BRAVE-RECV-PIN-V1:${pubSha}:${signerPubHex}`, "utf8").digest("base64url");
+  const pinnedUrl = `https://example.invalid/to/0123456789abcdef#v.${pinB64}`;
   const stub = "data:text/javascript," + encodeURIComponent(`
     import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
     globalThis.fetch = async (url, opts = {}) => {
       const path = new URL(url).pathname;
-      appendFileSync("calls", path + "\\n");
-      if (path.includes("/pubkeys/")) return new Response(readFileSync("recipient.pub"));
-      if (path.endsWith("/prekey")) return new Response(null, { status: 204 });
+      const method = (opts.method || "GET").toUpperCase();
+      appendFileSync("calls", method + " " + path + "\\n");
+      if (path.includes("/pubkeys/")) return new Response(readFileSync("recipient.pub"), { headers: { "x-brave-prekey-signer": ${JSON.stringify(signerPubHex)} } });
+      if (path.endsWith("/prekey") && method === "POST") return new Response(null, { status: 204 });
       if (path.endsWith("/blobs")) {
         writeFileSync("drop", opts.body);
         return Response.json({id:"0123456789abcdef"});
       }
       if (path.endsWith("/claim")) return new Response(readFileSync("drop"));
-      throw new Error("Unexpected mock request");
+      throw new Error("Unexpected mock request: " + method + " " + path);
     };`);
   const request = (...args) => {
     const p = spawnSync(process.execPath, ["--import", stub, cli, ...args, "--json"], { cwd: dir, encoding: "utf8", timeout: 30000 });
-    assert.equal(p.status, 0, args[0] + " returned an unexpected status");
+    assert.equal(p.status, 0, args[0] + " returned an unexpected status: " + p.stderr);
     return JSON.parse(p.stdout);
   };
-  for (const args of [["--24h"], ["--7d"], ["--out", "file.pivault"], ["--out", "both.pivault", "--upload"], ["--burn"]]) {
+  for (const [target, args, expectPrekey] of [
+    [pinnedUrl, ["--24h"], 0],
+    [pinnedUrl, ["--7d"], 0],
+    [pinnedUrl, ["--out", "file.pivault"], 0],
+    [pinnedUrl, ["--out", "both.pivault", "--upload"], 0],
+    [pinnedUrl, ["--burn"], 1],
+    ["https://example.invalid/to/0123456789abcdef", ["--burn"], 0],
+  ]) {
     writeFileSync(join(dir, "calls"), "");
-    const out = request("receive-send", "https://example.invalid/to/0123456789abcdef", "--note", "sample", ...args);
+    const out = request("receive-send", target, "--note", "sample", ...args);
     const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
-    assert.equal(calls.filter((p) => p.endsWith("/prekey")).length, Number(args.includes("--burn")));
+    assert.equal(calls.filter((p) => p.endsWith("/prekey")).length, expectPrekey);
+    if (expectPrekey) assert.ok(calls.includes("POST /api/v1/inbox/0123456789abcdef/prekey"));
     if (out.outPath) assert.equal(json("receive-open", out.outPath, "--key", "recipient.sec").note, "sample");
     if (out.url) assert.equal(request("receive-open", out.url, "--key", "recipient.sec").note, "sample");
   }
 });
 
-test("An available signed prekey is used on a hosted one-read link", (t) => {
+test("An available signed prekey is used on a pinned hosted one-read link", (t) => {
   const { dir, json } = fixture(t);
   json("receive-init", "--out", "recipient.sec", "--pub", "recipient.pub");
   const prekey = json("receive-init", "--out", "temporary.sec", "--pub", "temporary.pub");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const signerPubHex = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+  const recipient = readFileSync(join(dir, "recipient.pub"));
+  const pubSha = createHash("sha256").update(recipient).digest("hex");
+  const prekeyId = "0123456789abcdef";
+  const temporary = readFileSync(join(dir, "temporary.pub"));
+  const sig = sign(null, Buffer.concat([Buffer.from("BRAVE-PREKEY-V1:" + pubSha + ":" + prekeyId + ":"), temporary]), privateKey);
+  const pinB64 = createHash("sha256").update(`BRAVE-RECV-PIN-V1:${pubSha}:${signerPubHex}`, "utf8").digest("base64url");
   const stub = "data:text/javascript," + encodeURIComponent(`
     import { readFileSync } from "node:fs";
-    import { generateKeyPairSync, createHash, sign } from "node:crypto";
-    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-    const signerPubHex = publicKey.export({format:"der", type:"spki"}).subarray(-32).toString("hex");
     const recipient = readFileSync("recipient.pub");
-    const pubSha = createHash("sha256").update(recipient).digest("hex");
-    const prekeyId = "0123456789abcdef";
     const temporary = readFileSync("temporary.pub");
-    const sig = sign(null, Buffer.concat([Buffer.from("BRAVE-PREKEY-V1:" + pubSha + ":" + prekeyId + ":"), temporary]), privateKey);
     globalThis.fetch = async (url, opts = {}) => {
       const path = new URL(url).pathname;
-      if (path.includes("/pubkeys/")) return new Response(recipient, { headers: { "x-brave-prekey-signer": signerPubHex } });
-      if (path.endsWith("/prekey")) return Response.json({
-        prekeyId, pubkeyB64:temporary.toString("base64"), sigB64:sig.toString("base64"), signerPubHex,
+      const method = (opts.method || "GET").toUpperCase();
+      if (path.includes("/pubkeys/")) return new Response(recipient, { headers: { "x-brave-prekey-signer": ${JSON.stringify(signerPubHex)} } });
+      if (path.endsWith("/prekey") && method === "POST") return Response.json({
+        prekeyId: ${JSON.stringify(prekeyId)}, pubkeyB64: temporary.toString("base64"), sigB64: ${JSON.stringify(sig.toString("base64"))}, signerPubHex: ${JSON.stringify(signerPubHex)},
       });
       if (path.endsWith("/blobs") && opts.headers["X-Brave-Burn"] === "true") return Response.json({id:"abcdef0123456789"});
-      throw new Error("Unexpected mock request");
+      throw new Error("Unexpected mock request: " + method + " " + path);
     };`);
-  const args = ["receive-send", "https://example.invalid/to/0123456789abcdef", "--note", "sample", "--burn", "--json"];
+  const args = ["receive-send", `https://example.invalid/to/0123456789abcdef#v.${pinB64}`, "--note", "sample", "--burn", "--json"];
   const p = spawnSync(process.execPath, ["--import", stub, cli, ...args], { cwd: dir, encoding: "utf8", timeout: 30000 });
-  assert.equal(p.status, 0);
+  assert.equal(p.status, 0, p.stderr);
   const out = JSON.parse(p.stdout);
   assert.equal(out.usedOneTimePrekey, true);
   assert.equal(out.recipientFingerprint, prekey.fingerprint);

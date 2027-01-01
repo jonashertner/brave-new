@@ -11,13 +11,15 @@
  *   5. mcp         Local zero-knowledge stdio MCP JSON-RPC 2.0 server (7 local crypto tools)
  */
 
-const VERSION = "2.0.3";
+const VERSION = "2.0.4";
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 const DEFAULT_SERVER = "https://brave.new";
 const ENC = new TextEncoder();
 const DEC = new TextDecoder();
 const MAX_BLOB_BYTES = 60 * 1024 * 1024;
+const MAX_HOSTED_PLAIN_BYTES = 50 * 1024 * 1024;
 const MAX_CAS_OBJ_BYTES = 64 * 1024 * 1024;
+const RECV_PIN_PREFIX = "BRAVE-RECV-PIN-V1:";
 const MIN_BLOB_BYTES = 87;
 const MIN_PIVAULT_BYTES = 19676;
 const DEFAULT_MAX_DOWNLOADS_TIMED = 50;
@@ -169,6 +171,37 @@ function validateCiphertextHeader(bytes) {
 function ctHexEq(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
   return crypto.timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+}
+
+function ctBytesEq(a, b) {
+  if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || a.byteLength !== b.byteLength) return false;
+  return crypto.timingSafeEqual(Buffer.from(a.buffer, a.byteOffset, a.byteLength), Buffer.from(b.buffer, b.byteOffset, b.byteLength));
+}
+
+export function computeRecvPinBytes(pubSha256, signerPubHex = "") {
+  const normPub = String(pubSha256 || "").trim().toLowerCase();
+  const normSigner = String(signerPubHex || "").trim().toLowerCase();
+  return new Uint8Array(crypto.createHash("sha256").update(`${RECV_PIN_PREFIX}${normPub}:${normSigner}`, "utf8").digest());
+}
+
+export function computeRecvPinB64Url(pubSha256, signerPubHex = "") {
+  return BNE2.base64UrlEncode(computeRecvPinBytes(pubSha256, signerPubHex));
+}
+
+export function parseRecvPinFragment(hash) {
+  const raw = String(hash || "").trim();
+  if (!raw || raw === "#") return { kind: "none" };
+  const s = raw.startsWith("#") ? raw.slice(1) : raw;
+  if (!s.startsWith("v.")) return { kind: "invalid" };
+  const b64 = s.slice(2);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(b64)) return { kind: "invalid" };
+  try {
+    const pinBytes = BNE2.base64UrlDecode(b64);
+    if (pinBytes.byteLength !== 32) return { kind: "invalid" };
+    return { kind: "pinned", pinBytes };
+  } catch {
+    return { kind: "invalid" };
+  }
 }
 
 export function encodeLabelHeaders(rawLabel) {
@@ -573,6 +606,11 @@ async function resolveSignerIdentity(signOpt, pqSign = false) {
 async function opSealSymmetric({ note = "", filePaths = [], mode = "burn", passphrase = "", kdf = "argon2id", argon2Profile = 1, dualCipher = true, sign = null, signPq = false, offlineOut = null, server = DEFAULT_SERVER }) {
   const files = readFilesFromPaths(filePaths);
   if (!note && files.length === 0) throw new Error("Provide a note (or stdin) or at least one file");
+  const originalBytes = ENC.encode(note).byteLength + files.reduce((a, f) => a + f.bytes.byteLength, 0);
+  if (!offlineOut && originalBytes > MAX_HOSTED_PLAIN_BYTES) {
+    for (const f of files) f.bytes.fill(0);
+    throw new CliError("Exceeds the 50 MB hosted limit (nothing was uploaded). Use direct transfer or save an offline .html file.", 2);
+  }
   const signer = await resolveSignerIdentity(sign, signPq);
   const auth = signer ? await SAFETY_AUTH.signEnvelopeAuth({ note, files }, signer, { cryptoEngine: ENGINE }) : null;
   const rawPlain = BNE2.packEnvelope({ note, files, auth });
@@ -608,6 +646,11 @@ async function opSealSymmetric({ note = "", filePaths = [], mode = "burn", passp
     const burnAfterRead = mode === "burn";
     const ttl = TTL_BY_MODE[mode] || DEFAULT_TTL;
     const sealed = await BNE2.sealSymmetric(rawPlain, { offline: false, passphrase, ...kdfOpts });
+    if (sealed.ciphertext.byteLength > MAX_BLOB_BYTES) {
+      sealed.ciphertext.fill(0);
+      sealed.keyBytes?.fill(0);
+      throw new CliError("Encrypted payload exceeds the 60 MiB hosted limit (nothing was uploaded). Save an offline .html file instead.", 2);
+    }
     const base = normalizeServer(server);
     const res = await fetch(`${base}/api/v1/blobs`, {
       method: "POST",
@@ -1029,7 +1072,9 @@ async function opPqKeygen({ outSecPath = null, outPubPath = null, passphrase = "
     if (!res.ok || !body.id) throw new CliError(body.error || `Failed to publish public key (${res.status})`, res.status >= 500 ? 5 : 2);
     pubId = body.id;
     prekeyToken = body.prekeyToken || null;
-    receiveUrl = `${base}/to/${body.id}`;
+    const pubSha256 = sha256Hex(kp.pubFile);
+    const pinB64 = computeRecvPinB64Url(pubSha256, "");
+    receiveUrl = `${base}/to/${body.id}#v.${pinB64}`;
   }
 
   return {
@@ -1069,6 +1114,11 @@ async function verifyPrekeySig(signerPubHex, pubSha256, prekeyId, prekeyPubBytes
 async function opPqSeal({ recipient, note = "", filePaths = [], passphrase = "", kdf = "argon2id", argon2Profile = 1, sign = null, signPq = false, legacyV1 = false, outPath = null, upload = false, mode = "burn", server = DEFAULT_SERVER }) {
   const files = readFilesFromPaths(filePaths);
   if (!note && files.length === 0) throw new CliError("Provide a note (or stdin) or at least one file", 2);
+  const originalBytes = ENC.encode(note).byteLength + files.reduce((a, f) => a + f.bytes.byteLength, 0);
+  if ((upload || !outPath) && originalBytes > MAX_HOSTED_PLAIN_BYTES) {
+    for (const f of files) f.bytes.fill(0);
+    throw new CliError("Exceeds the 50 MB hosted limit (nothing was uploaded). Save a local .pivault file instead.", 2);
+  }
   const signer = await resolveSignerIdentity(sign, signPq);
   let pubBytes;
   let effectiveServer = normalizeServer(server);
@@ -1079,26 +1129,44 @@ async function opPqSeal({ recipient, note = "", filePaths = [], passphrase = "",
     effectiveServer = u.origin;
     const pubId = extractId(u.pathname, "to");
     if (!pubId) throw new CliError("Recipient URL must contain /to/<id>", 2);
+    const pinState = parseRecvPinFragment(u.hash);
+    if (pinState.kind === "invalid") {
+      throw new CliError("Invalid receiving link verification pin (#v.). Ask the recipient for the full link. Nothing was sent.", 2);
+    }
     const res = await fetch(`${u.origin}/api/v1/pubkeys/${encodeURIComponent(pubId)}`);
     if (res.status === 404) throw new CliError(`Recipient receiving link not found (404)`, 3);
     if (res.status === 429) throw new CliError("Rate limit exceeded (429)", 5);
     if (!res.ok) throw new CliError(`Could not fetch recipient public key (${res.status})`, res.status >= 500 ? 5 : 2);
     pubBytes = new Uint8Array(await res.arrayBuffer());
-    const pubSha256 = (res.headers.get("x-brave-pub-sha256") || sha256Hex(pubBytes)).toLowerCase();
+    const pubSha256 = sha256Hex(pubBytes).toLowerCase();
     const boundSignerHex = (res.headers.get("x-brave-prekey-signer") || "").trim().toLowerCase();
     // Validate static recipient key first
     await PIVAULT2.pivault2ParsePub(pubBytes, { cryptoEngine: ENGINE });
+    // Verify #v. fragment pin; unpinned legacy /to/<id> links never trust server-supplied prekeys.
+    let pinnedSignerHex = "";
+    if (pinState.kind === "pinned") {
+      const validBoundSigner = HEX64_RE.test(boundSignerHex) ? boundSignerHex : "";
+      const pinWithSigner = validBoundSigner ? computeRecvPinBytes(pubSha256, validBoundSigner) : null;
+      const pinStaticOnly = computeRecvPinBytes(pubSha256, "");
+      if (pinWithSigner && ctBytesEq(pinState.pinBytes, pinWithSigner)) {
+        pinnedSignerHex = validBoundSigner;
+      } else if (ctBytesEq(pinState.pinBytes, pinStaticOnly)) {
+        pinnedSignerHex = "";
+      } else {
+        throw new CliError("Receiving link verification failed: server public key or prekey signer does not match #v. pin. Nothing was sent.", 4);
+      }
+    }
     // A saved file has no prekey fragment. A reusable drop must survive multiple opens.
-    if (!legacyV1 && mode === "burn" && !outPath) {
+    // One-time prekeys are only claimed when the prekey signer is authenticated by #v. pin.
+    if (!legacyV1 && mode === "burn" && !outPath && pinnedSignerHex) {
       try {
-        const pkRes = await fetch(`${u.origin}/api/v1/inbox/${encodeURIComponent(pubId)}/prekey`);
+        const pkRes = await fetch(`${u.origin}/api/v1/inbox/${encodeURIComponent(pubId)}/prekey`, { method: "POST" });
         if (pkRes.status === 200) {
           const pkData = await pkRes.json();
-          const signerHex = boundSignerHex || String(pkData.signerPubHex || "").toLowerCase();
-          if (pkData.prekeyId && pkData.pubkeyB64 && pkData.sigB64 && signerHex) {
+          if (pkData.prekeyId && pkData.pubkeyB64 && pkData.sigB64) {
             const pkPubBytes = new Uint8Array(Buffer.from(pkData.pubkeyB64, "base64"));
             const sigBytes = new Uint8Array(Buffer.from(pkData.sigB64, "base64"));
-            if (await verifyPrekeySig(signerHex, pubSha256, pkData.prekeyId, pkPubBytes, sigBytes)) {
+            if (await verifyPrekeySig(pinnedSignerHex, pubSha256, pkData.prekeyId, pkPubBytes, sigBytes)) {
               await PIVAULT2.pivault2ParsePub(pkPubBytes, { cryptoEngine: ENGINE });
               pubBytes = pkPubBytes;
               usedOneTimePrekey = true;
@@ -1106,6 +1174,8 @@ async function opPqSeal({ recipient, note = "", filePaths = [], passphrase = "",
             }
           }
           if (!usedOneTimePrekey) throw new CliError("Could not verify the one-time key. Nothing was sent.", 4);
+        } else if (pkRes.status === 429) {
+          throw new CliError("One-time key rate limit exceeded (429). Nothing was sent.", 5);
         } else if (pkRes.status !== 204) {
           throw new CliError("One-time key service unavailable. Nothing was sent.", 5);
         }
@@ -1150,6 +1220,10 @@ async function opPqSeal({ recipient, note = "", filePaths = [], passphrase = "",
     let id = null;
     let deleteToken = null;
     if (upload || !outPath) {
+      if (enc.sealedBytes.byteLength > MAX_BLOB_BYTES) {
+        enc.sealedBytes.fill(0);
+        throw new CliError("Encrypted payload exceeds the 60 MiB hosted limit (nothing was uploaded). Save a local .pivault file instead.", 2);
+      }
       const burnAfterRead = mode === "burn";
       const ttl = TTL_BY_MODE[mode] || DEFAULT_TTL;
       const up = await fetch(`${effectiveServer}/api/v1/blobs`, {
@@ -1815,7 +1889,15 @@ function loadEmbeddedAssets() {
   }
 }
 
-export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
+export function createLocalServer({
+  dataDir = null,
+  casToken = "",
+  authToken = "",
+  rateLimit = true,
+  maxMemoryBytes = 256 * 1024 * 1024,
+  maxBlobs = 1024,
+  maxP2pRooms = 256,
+} = {}) {
   const siteDir = resolveStaticSiteDir();
   const embedded = siteDir ? null : loadEmbeddedAssets();
   const blobs = new Map();
@@ -1827,6 +1909,20 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
   const casProposals = new Set();
   const casDeletedProposals = new Set();
   const casTokenHash = casToken ? sha256Hex(String(casToken)) : "";
+  const authTokenHash = authToken ? sha256Hex(String(authToken)) : "";
+  const ipQuotas = new Map();
+  let inMemoryBlobBytes = 0;
+
+  const LOCAL_BLOB_BURST_LIMIT = 12;
+  const LOCAL_BLOB_BURST_WINDOW_SEC = 600;
+  const LOCAL_BLOB_HOUR_LIMIT = 40;
+  const LOCAL_BLOB_HOUR_BYTES_LIMIT = 200 * 1024 * 1024;
+  const LOCAL_PUBKEY_HOUR_LIMIT = 10;
+  const LOCAL_PREKEY_POP_BURST_LIMIT = 4;
+  const LOCAL_PREKEY_POP_BURST_WINDOW_SEC = 600;
+  const LOCAL_PREKEY_POP_HOUR_LIMIT = 12;
+  const LOCAL_PREKEY_POP_INBOX_MINUTE_LIMIT = 8;
+  const LOCAL_READ_MINUTE_LIMIT = 120;
 
   let blobsDir = null;
   let pubkeysDir = null;
@@ -1841,6 +1937,45 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
     fs.mkdirSync(path.join(casStoreDir, "snaps"), { recursive: true });
     fs.mkdirSync(path.join(casStoreDir, "heads"), { recursive: true });
     fs.mkdirSync(path.join(casStoreDir, "proposals"), { recursive: true });
+    const nowInit = Date.now();
+    for (const ent of fs.readdirSync(blobsDir, { withFileTypes: true })) {
+      if (!ent.isFile() || !ent.name.endsWith(".json")) continue;
+      const bid = ent.name.slice(0, -5);
+      if (!ID_RE.test(bid)) continue;
+      const mp = path.join(blobsDir, ent.name);
+      const bp = path.join(blobsDir, `${bid}.bin`);
+      try {
+        const meta = JSON.parse(fs.readFileSync(mp, "utf8"));
+        if (!meta || nowInit >= meta.expiresAtMs || !fs.existsSync(bp)) {
+          fs.rmSync(mp, { force: true });
+          fs.rmSync(bp, { force: true });
+        } else {
+          blobs.set(bid, { ...meta });
+        }
+      } catch {
+        fs.rmSync(mp, { force: true });
+        fs.rmSync(bp, { force: true });
+      }
+    }
+    for (const ent of fs.readdirSync(pubkeysDir, { withFileTypes: true })) {
+      if (!ent.isFile() || !ent.name.endsWith(".json")) continue;
+      const pid = ent.name.slice(0, -5);
+      if (!ID_RE.test(pid)) continue;
+      const mp = path.join(pubkeysDir, ent.name);
+      const bp = path.join(pubkeysDir, `${pid}.pub`);
+      try {
+        const meta = JSON.parse(fs.readFileSync(mp, "utf8"));
+        if (!meta || nowInit >= meta.expiresAtMs || !fs.existsSync(bp)) {
+          fs.rmSync(mp, { force: true });
+          fs.rmSync(bp, { force: true });
+        } else {
+          pubkeys.set(pid, { ...meta });
+        }
+      } catch {
+        fs.rmSync(mp, { force: true });
+        fs.rmSync(bp, { force: true });
+      }
+    }
   }
 
   const CAS_HEX64_RE = /^[0-9a-f]{64}$/;
@@ -1854,11 +1989,134 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
     return hex;
   }
 
-  function checkCasWriteAuth(req) {
-    if (!casTokenHash) return true;
+  function extractServerAuthToken(req) {
+    const hdr = String(req.headers["x-brave-server-token"] || "").trim();
+    if (hdr) return hdr;
     const raw = ((/^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || "").trim()) || [])[1] || "").trim();
+    return raw;
+  }
+
+  function checkServerAuth(req) {
+    if (!authTokenHash) return true;
+    const raw = extractServerAuthToken(req);
     if (!raw) return false;
-    return ctHexEq(sha256Hex(raw), casTokenHash);
+    return ctHexEq(sha256Hex(raw), authTokenHash);
+  }
+
+  function checkCasWriteAuth(req) {
+    if (casTokenHash) {
+      const raw = ((/^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || "").trim()) || [])[1] || "").trim();
+      if (!raw) return false;
+      return ctHexEq(sha256Hex(raw), casTokenHash);
+    }
+    if (authTokenHash) return checkServerAuth(req);
+    return true;
+  }
+
+  function checkLocalQuota(req, scope, bytes = 0, count = 1) {
+    if (!rateLimit) return { headers: {}, denied: null };
+    const nowMs = Date.now();
+    const nowSec = Math.floor(nowMs / 1000);
+    if (ipQuotas.size > 4096) {
+      for (const [k, v] of ipQuotas.entries()) {
+        if (nowMs - v.lastActiveMs > 3600_000) ipQuotas.delete(k);
+      }
+    }
+    const rawIp = String(req.socket?.remoteAddress || "local").trim() || "local";
+    const ipKey = sha256Hex(`local-rl:${rawIp}`);
+    const curBurst = Math.floor(nowSec / LOCAL_BLOB_BURST_WINDOW_SEC);
+    const curPrekeyBurst = Math.floor(nowSec / LOCAL_PREKEY_POP_BURST_WINDOW_SEC);
+    const curHour = Math.floor(nowSec / 3600);
+    const curMin = Math.floor(nowSec / 60);
+    const prev = ipQuotas.get(ipKey);
+    const st = {
+      burstBucket: curBurst,
+      burstCount: prev && prev.burstBucket === curBurst ? prev.burstCount : 0,
+      hourBucket: curHour,
+      hourBlobCount: prev && prev.hourBucket === curHour ? prev.hourBlobCount : 0,
+      hourBlobBytes: prev && prev.hourBucket === curHour ? prev.hourBlobBytes : 0,
+      hourPubkeyCount: prev && prev.hourBucket === curHour ? prev.hourPubkeyCount : 0,
+      prekeyBurstBucket: curPrekeyBurst,
+      prekeyBurstCount: prev && prev.prekeyBurstBucket === curPrekeyBurst ? prev.prekeyBurstCount : 0,
+      prekeyHourCount: prev && prev.hourBucket === curHour ? prev.prekeyHourCount : 0,
+      minBucket: curMin,
+      minReadCount: prev && prev.minBucket === curMin ? prev.minReadCount : 0,
+      lastActiveMs: nowMs,
+    };
+    const burstReset = (curBurst + 1) * LOCAL_BLOB_BURST_WINDOW_SEC;
+    const prekeyBurstReset = (curPrekeyBurst + 1) * LOCAL_PREKEY_POP_BURST_WINDOW_SEC;
+    const hourReset = (curHour + 1) * 3600;
+    const minReset = (curMin + 1) * 60;
+    const mkHdrs = (limit, remaining, resetSec) => ({
+      "X-RateLimit-Limit": String(limit),
+      "X-RateLimit-Remaining": String(Math.max(0, remaining)),
+      "X-RateLimit-Reset": String(resetSec),
+    });
+
+    if (scope === "blob") {
+      const denials = [];
+      if (count > 0 && st.burstCount + count > LOCAL_BLOB_BURST_LIMIT) {
+        denials.push({ limit: LOCAL_BLOB_BURST_LIMIT, resetSec: burstReset, retryAfter: Math.max(1, burstReset - nowSec), reason: "Burst rate limit exceeded (max 12 drops per 10 minutes)." });
+      }
+      if (count > 0 && st.hourBlobCount + count > LOCAL_BLOB_HOUR_LIMIT) {
+        denials.push({ limit: LOCAL_BLOB_HOUR_LIMIT, resetSec: hourReset, retryAfter: Math.max(1, hourReset - nowSec), reason: "Hourly drop limit exceeded (max 40 drops per hour)." });
+      }
+      if (st.hourBlobBytes + bytes > LOCAL_BLOB_HOUR_BYTES_LIMIT || (bytes === 0 && st.hourBlobBytes >= LOCAL_BLOB_HOUR_BYTES_LIMIT)) {
+        denials.push({ limit: LOCAL_BLOB_HOUR_BYTES_LIMIT, resetSec: hourReset, retryAfter: Math.max(1, hourReset - nowSec), reason: "Hourly bandwidth limit exceeded (max 200 MiB per hour)." });
+      }
+      if (denials.length > 0) {
+        denials.sort((a, b) => b.retryAfter - a.retryAfter);
+        const d = denials[0];
+        const headers = mkHdrs(d.limit, 0, d.resetSec);
+        return { headers, denied: { status: 429, body: { error: d.reason, retryAfter: d.retryAfter }, headers: { ...headers, "Retry-After": String(d.retryAfter) } } };
+      }
+      st.burstCount += count;
+      st.hourBlobCount += count;
+      st.hourBlobBytes += bytes;
+      ipQuotas.set(ipKey, st);
+      const bRem = Math.max(0, LOCAL_BLOB_BURST_LIMIT - st.burstCount);
+      const hRem = Math.max(0, LOCAL_BLOB_HOUR_LIMIT - st.hourBlobCount);
+      return { headers: bRem <= hRem ? mkHdrs(LOCAL_BLOB_BURST_LIMIT, bRem, burstReset) : mkHdrs(LOCAL_BLOB_HOUR_LIMIT, hRem, hourReset), denied: null };
+    }
+    if (scope === "pubkey") {
+      if (st.hourPubkeyCount + count > LOCAL_PUBKEY_HOUR_LIMIT) {
+        const retryAfter = Math.max(1, hourReset - nowSec);
+        const headers = mkHdrs(LOCAL_PUBKEY_HOUR_LIMIT, 0, hourReset);
+        return { headers, denied: { status: 429, body: { error: "Hourly drop-link limit exceeded (max 10 per hour).", retryAfter }, headers: { ...headers, "Retry-After": String(retryAfter) } } };
+      }
+      st.hourPubkeyCount += count;
+      ipQuotas.set(ipKey, st);
+      return { headers: mkHdrs(LOCAL_PUBKEY_HOUR_LIMIT, LOCAL_PUBKEY_HOUR_LIMIT - st.hourPubkeyCount, hourReset), denied: null };
+    }
+    if (scope === "prekey_pop") {
+      const denials = [];
+      if (st.prekeyBurstCount + count > LOCAL_PREKEY_POP_BURST_LIMIT) {
+        denials.push({ limit: LOCAL_PREKEY_POP_BURST_LIMIT, resetSec: prekeyBurstReset, retryAfter: Math.max(1, prekeyBurstReset - nowSec), reason: "One-time key burst rate limit exceeded (max 4 per 10 minutes)." });
+      }
+      if (st.prekeyHourCount + count > LOCAL_PREKEY_POP_HOUR_LIMIT) {
+        denials.push({ limit: LOCAL_PREKEY_POP_HOUR_LIMIT, resetSec: hourReset, retryAfter: Math.max(1, hourReset - nowSec), reason: "Hourly one-time key limit exceeded (max 12 per hour)." });
+      }
+      if (denials.length > 0) {
+        denials.sort((a, b) => b.retryAfter - a.retryAfter);
+        const d = denials[0];
+        const headers = mkHdrs(d.limit, 0, d.resetSec);
+        return { headers, denied: { status: 429, body: { error: d.reason, retryAfter: d.retryAfter }, headers: { ...headers, "Retry-After": String(d.retryAfter) } } };
+      }
+      st.prekeyBurstCount += count;
+      st.prekeyHourCount += count;
+      ipQuotas.set(ipKey, st);
+      const bRem = Math.max(0, LOCAL_PREKEY_POP_BURST_LIMIT - st.prekeyBurstCount);
+      const hRem = Math.max(0, LOCAL_PREKEY_POP_HOUR_LIMIT - st.prekeyHourCount);
+      return { headers: bRem <= hRem ? mkHdrs(LOCAL_PREKEY_POP_BURST_LIMIT, bRem, prekeyBurstReset) : mkHdrs(LOCAL_PREKEY_POP_HOUR_LIMIT, hRem, hourReset), denied: null };
+    }
+    if (st.minReadCount + count > LOCAL_READ_MINUTE_LIMIT) {
+      const retryAfter = Math.max(1, minReset - nowSec);
+      const headers = mkHdrs(LOCAL_READ_MINUTE_LIMIT, 0, minReset);
+      return { headers, denied: { status: 429, body: { error: "Request rate limit exceeded (max 120 requests per minute).", retryAfter }, headers: { ...headers, "Retry-After": String(retryAfter) } } };
+    }
+    st.minReadCount += count;
+    ipQuotas.set(ipKey, st);
+    return { headers: mkHdrs(LOCAL_READ_MINUTE_LIMIT, LOCAL_READ_MINUTE_LIMIT - st.minReadCount, minReset), denied: null };
   }
 
   function casAtomicWrite(filePath, data) {
@@ -2010,7 +2268,10 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
     const now = Date.now();
     for (const [id, rec] of blobs.entries()) {
       if (now >= rec.expiresAtMs) {
-        if (rec.bytes) rec.bytes.fill(0);
+        if (rec.bytes) {
+          inMemoryBlobBytes = Math.max(0, inMemoryBlobBytes - rec.bytes.byteLength);
+          rec.bytes.fill(0);
+        }
         if (blobsDir) {
           fs.rmSync(path.join(blobsDir, `${id}.bin`), { force: true });
           fs.rmSync(path.join(blobsDir, `${id}.json`), { force: true });
@@ -2045,7 +2306,7 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
       if (fs.existsSync(mp) && fs.existsSync(bp)) {
         const meta = JSON.parse(fs.readFileSync(mp, "utf8"));
         if (Date.now() < meta.expiresAtMs) {
-          rec = { ...meta, bytes: new Uint8Array(fs.readFileSync(bp)) };
+          rec = { ...meta };
           blobs.set(id, rec);
         } else {
           fs.rmSync(mp, { force: true });
@@ -2054,6 +2315,15 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
       }
     }
     return rec || null;
+  }
+
+  function readBlobBytes(rec) {
+    if (rec.bytes) return Buffer.from(rec.bytes);
+    if (blobsDir) {
+      const bp = path.join(blobsDir, `${rec.id}.bin`);
+      if (fs.existsSync(bp)) return fs.readFileSync(bp);
+    }
+    return null;
   }
 
   function getPubkeyRec(id) {
@@ -2065,12 +2335,24 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
       if (fs.existsSync(mp) && fs.existsSync(bp)) {
         const meta = JSON.parse(fs.readFileSync(mp, "utf8"));
         if (Date.now() < meta.expiresAtMs) {
-          rec = { ...meta, bytes: new Uint8Array(fs.readFileSync(bp)) };
+          rec = { ...meta };
           pubkeys.set(id, rec);
+        } else {
+          fs.rmSync(mp, { force: true });
+          fs.rmSync(bp, { force: true });
         }
       }
     }
     return rec || null;
+  }
+
+  function readPubkeyBytes(rec) {
+    if (rec.bytes) return Buffer.from(rec.bytes);
+    if (pubkeysDir) {
+      const bp = path.join(pubkeysDir, `${rec.id}.pub`);
+      if (fs.existsSync(bp)) return fs.readFileSync(bp);
+    }
+    return null;
   }
 
   function secHeaders(extra = {}) {
@@ -2297,8 +2579,9 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
         if (!parsedId.ok) return sendJson(res, 400, { jsonrpc: "2.0", id, error: { code: -32602, message: parsedId.error } });
         const pid = parsedId.id;
         const rec = getPubkeyRec(pid);
-        if (!rec) return wrap({ exists: false, id: pid }, true);
-        return wrap({ exists: true, id: rec.id, label: rec.label, bytes: rec.bytes.byteLength, pubSha256: rec.pubSha256, sealCode: formatSealCode(rec.pubSha256), expiresAt: rec.expiresAt, pivpubBase64: Buffer.from(rec.bytes).toString("base64") });
+        const pkBuf = rec ? readPubkeyBytes(rec) : null;
+        if (!rec || !pkBuf) return wrap({ exists: false, id: pid }, true);
+        return wrap({ exists: true, id: rec.id, label: rec.label, bytes: pkBuf.byteLength, pubSha256: rec.pubSha256, sealCode: formatSealCode(rec.pubSha256), expiresAt: rec.expiresAt, pivpubBase64: pkBuf.toString("base64") });
       }
       if (name === "get_integrity_manifest") {
         const rawMan = readStaticAsset(".well-known/integrity.json");
@@ -2322,7 +2605,7 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
     return sendJson(res, 200, { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
   }
 
-  return http.createServer(async (req, res) => {
+  const srv = http.createServer(async (req, res) => {
     try {
       const host = req.headers.host || "127.0.0.1:8787";
       const url = new URL(req.url || "/", `http://${host}`);
@@ -2366,15 +2649,21 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
       }
       if (pathname === "/mcp") {
         if (method !== "POST") return sendJson(res, 405, { error: "Method not allowed" });
+        if (!checkServerAuth(req)) return sendJson(res, 401, { error: "Unauthorized" });
+        const q = checkLocalQuota(req, "read", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers);
         return await handleLocalRemoteMcp(req, res, origin);
       }
 
       if (pathname === "/api/v1/health") {
         if (method !== "GET" && method !== "HEAD") return sendJson(res, 405, { error: "Method not allowed" });
-        return sendJson(res, 200, { ok: true, zeroKnowledge: true, mode: "local", version: VERSION, mcp: true }, {}, headOnly);
+        const q = checkLocalQuota(req, "read", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers, headOnly);
+        return sendJson(res, 200, { ok: true, zeroKnowledge: true, mode: "local", version: VERSION, mcp: true }, q.headers, headOnly);
       }
 
       if (pathname === "/api/v1/blobs" && method === "POST") {
+        if (!checkServerAuth(req)) return sendJson(res, 401, { error: "Unauthorized" });
         sweepExpired();
         if (hasInvalidBinaryCt(req)) {
           return sendJson(res, 415, { error: "Content-Type must be application/octet-stream" });
@@ -2397,10 +2686,36 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
             return sendJson(res, 400, { error: `ttlSeconds must be between ${MIN_TTL} and ${MAX_TTL}` });
           }
         }
+        const rawLen = req.headers["content-length"];
+        let declaredLen = null;
+        if (rawLen !== undefined) {
+          const s = String(rawLen).trim();
+          if (!/^\d+$/.test(s)) return sendJson(res, 400, { error: "Invalid Content-Length" });
+          declaredLen = Number(s);
+          if (declaredLen > MAX_BLOB_BYTES) return sendJson(res, 413, { error: "Payload exceeds maximum size limit" });
+        }
+        const q = checkLocalQuota(req, "blob", declaredLen ?? 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers);
+        let rlHeaders = q.headers;
         const read = await readBody(req, MAX_BLOB_BYTES);
-        if ("error" in read) return sendJson(res, read.status, { error: read.error });
+        if ("error" in read) return sendJson(res, read.status, { error: read.error }, rlHeaders);
         const hdrCheck = validateCiphertextHeader(read.bytes);
-        if (!hdrCheck.valid) return sendJson(res, 400, { error: hdrCheck.error });
+        if (!hdrCheck.valid) {
+          read.bytes.fill(0);
+          return sendJson(res, 400, { error: hdrCheck.error }, rlHeaders);
+        }
+        if (declaredLen === null) {
+          const bq = checkLocalQuota(req, "blob", read.bytes.byteLength, 0);
+          rlHeaders = bq.headers;
+          if (bq.denied) {
+            read.bytes.fill(0);
+            return sendJson(res, bq.denied.status, bq.denied.body, bq.denied.headers);
+          }
+        }
+        if (blobs.size >= maxBlobs || (!blobsDir && inMemoryBlobBytes + read.bytes.byteLength > maxMemoryBytes)) {
+          read.bytes.fill(0);
+          return sendJson(res, 507, { error: "Local server storage capacity reached" }, rlHeaders);
+        }
 
         const id = randId(16);
         const now = Date.now();
@@ -2410,52 +2725,70 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
         const maxDownloads = burnAfterRead ? 1 : DEFAULT_MAX_DOWNLOADS_TIMED;
         const deleteToken = randId(24);
         const deleteTokenSha256 = sha256Hex(deleteToken);
-        const rec = { id, bytes: read.bytes, sizeBytes: read.bytes.byteLength, ciphertextSha256, burnAfterRead, downloads: 0, maxDownloads, deleteTokenSha256, expiresAt, expiresAtMs };
-        blobs.set(id, rec);
+        const meta = { id, sizeBytes: read.bytes.byteLength, ciphertextSha256, burnAfterRead, downloads: 0, maxDownloads, deleteTokenSha256, expiresAt, expiresAtMs };
         if (blobsDir) {
-          fs.writeFileSync(path.join(blobsDir, `${id}.bin`), read.bytes);
-          fs.writeFileSync(path.join(blobsDir, `${id}.json`), JSON.stringify({ id, sizeBytes: rec.sizeBytes, ciphertextSha256, burnAfterRead, downloads: 0, maxDownloads, deleteTokenSha256, expiresAt, expiresAtMs }));
+          casAtomicWrite(path.join(blobsDir, `${id}.bin`), read.bytes);
+          casAtomicWrite(path.join(blobsDir, `${id}.json`), JSON.stringify(meta));
+          read.bytes.fill(0);
+          blobs.set(id, meta);
+        } else {
+          inMemoryBlobBytes += read.bytes.byteLength;
+          blobs.set(id, { ...meta, bytes: read.bytes });
         }
-        return sendJson(res, 201, { id, expiresAt, burnAfterRead, sizeBytes: rec.sizeBytes, ciphertextSha256, maxDownloads, deleteToken });
+        return sendJson(res, 201, { id, expiresAt, burnAfterRead, sizeBytes: meta.sizeBytes, ciphertextSha256, maxDownloads, deleteToken }, rlHeaders);
       }
 
       const mMeta = /^\/api\/v1\/blobs\/([^/]+)\/meta$/.exec(pathname);
       if (mMeta && (method === "GET" || method === "HEAD")) {
+        if (!checkServerAuth(req)) return sendJson(res, 401, { error: "Unauthorized" }, {}, headOnly);
+        const q = checkLocalQuota(req, "read", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers, headOnly);
         const id = mMeta[1];
-        if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, {}, headOnly);
+        if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, q.headers, headOnly);
         const rec = getBlobRec(id);
-        if (!rec) return sendJson(res, 404, { exists: false, error: "Not found" }, {}, headOnly);
+        if (!rec) return sendJson(res, 404, { exists: false, error: "Not found" }, q.headers, headOnly);
         const maxDl = rec.maxDownloads ?? (rec.burnAfterRead ? 1 : DEFAULT_MAX_DOWNLOADS_TIMED);
         const rem = Math.max(0, maxDl - (rec.downloads || 0));
-        return sendJson(res, 200, { exists: true, id: rec.id, burnAfterRead: rec.burnAfterRead, expiresAt: rec.expiresAt, sizeBytes: rec.sizeBytes, ciphertextSha256: rec.ciphertextSha256, maxDownloads: maxDl, remainingDownloads: rem }, {}, headOnly);
+        return sendJson(res, 200, { exists: true, id: rec.id, burnAfterRead: rec.burnAfterRead, expiresAt: rec.expiresAt, sizeBytes: rec.sizeBytes, ciphertextSha256: rec.ciphertextSha256, maxDownloads: maxDl, remainingDownloads: rem }, q.headers, headOnly);
       }
 
       const mClaim = /^\/api\/v1\/blobs\/([^/]+)\/claim$/.exec(pathname);
       if (mClaim && method === "POST") {
+        if (!checkServerAuth(req)) return sendJson(res, 401, { error: "Unauthorized" });
+        const q = checkLocalQuota(req, "read", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers);
         const id = mClaim[1];
-        if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" });
+        if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, q.headers);
         const rec = getBlobRec(id);
-        if (!rec) return sendJson(res, 404, { error: "Not found" });
-        const payload = Buffer.from(rec.bytes);
+        if (!rec) return sendJson(res, 404, { error: "Not found" }, q.headers);
+        const payload = readBlobBytes(rec);
+        if (!payload) {
+          blobs.delete(id);
+          return sendJson(res, 404, { error: "Not found" }, q.headers);
+        }
         const maxDl = rec.maxDownloads ?? (rec.burnAfterRead ? 1 : DEFAULT_MAX_DOWNLOADS_TIMED);
         rec.downloads = (rec.downloads || 0) + 1;
         const burnNow = rec.burnAfterRead || rec.downloads >= maxDl;
         const rem = Math.max(0, maxDl - rec.downloads);
         if (burnNow) {
-          rec.bytes.fill(0);
+          if (rec.bytes) {
+            inMemoryBlobBytes = Math.max(0, inMemoryBlobBytes - rec.bytes.byteLength);
+            rec.bytes.fill(0);
+          }
           blobs.delete(id);
           if (blobsDir) {
             fs.rmSync(path.join(blobsDir, `${id}.bin`), { force: true });
             fs.rmSync(path.join(blobsDir, `${id}.json`), { force: true });
           }
         } else if (blobsDir) {
-          fs.writeFileSync(path.join(blobsDir, `${id}.json`), JSON.stringify({ id: rec.id, sizeBytes: rec.sizeBytes, ciphertextSha256: rec.ciphertextSha256, burnAfterRead: rec.burnAfterRead, downloads: rec.downloads, maxDownloads: maxDl, deleteTokenSha256: rec.deleteTokenSha256, expiresAt: rec.expiresAt, expiresAtMs: rec.expiresAtMs }));
+          casAtomicWrite(path.join(blobsDir, `${id}.json`), JSON.stringify({ id: rec.id, sizeBytes: rec.sizeBytes, ciphertextSha256: rec.ciphertextSha256, burnAfterRead: rec.burnAfterRead, downloads: rec.downloads, maxDownloads: maxDl, deleteTokenSha256: rec.deleteTokenSha256, expiresAt: rec.expiresAt, expiresAtMs: rec.expiresAtMs }));
         }
         res.writeHead(200, secHeaders({
           "Content-Type": "application/octet-stream",
           "Content-Length": String(payload.byteLength),
           "Cache-Control": "no-store",
           ...NO_INDEX_HEADER,
+          ...q.headers,
           "X-Brave-Burned": burnNow ? "true" : "false",
           "X-Brave-Expires-At": rec.expiresAt,
           "X-Brave-Remaining-Downloads": String(rem),
@@ -2468,60 +2801,80 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
       const mDel = /^\/api\/v1\/blobs\/([^/]+)$/.exec(pathname);
       if (mDel) {
         if (method !== "DELETE") return sendJson(res, 405, { error: "Method not allowed" });
+        if (!checkServerAuth(req)) return sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        const q = checkLocalQuota(req, "read", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers);
         const id = mDel[1];
-        if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" });
+        if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, q.headers);
         const rawTok = String(req.headers["x-brave-delete-token"] || "").trim() ||
           ((/^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || "").trim()) || [])[1] || "").trim();
-        if (!rawTok) return sendJson(res, 403, { ok: false, error: "Delete token required" });
+        if (!rawTok) return sendJson(res, 403, { ok: false, error: "Delete token required" }, q.headers);
         const rec = getBlobRec(id);
-        if (!rec) return sendJson(res, 404, { ok: false, error: "Not found" });
+        if (!rec) return sendJson(res, 404, { ok: false, error: "Not found" }, q.headers);
         if (!rec.deleteTokenSha256 || !ctHexEq(rec.deleteTokenSha256, sha256Hex(rawTok))) {
-          return sendJson(res, 403, { ok: false, error: "Invalid delete token" });
+          return sendJson(res, 403, { ok: false, error: "Invalid delete token" }, q.headers);
         }
-        rec.bytes.fill(0);
+        if (rec.bytes) {
+          inMemoryBlobBytes = Math.max(0, inMemoryBlobBytes - rec.bytes.byteLength);
+          rec.bytes.fill(0);
+        }
         blobs.delete(id);
         if (blobsDir) {
           fs.rmSync(path.join(blobsDir, `${id}.bin`), { force: true });
           fs.rmSync(path.join(blobsDir, `${id}.json`), { force: true });
         }
-        return sendJson(res, 200, { ok: true, burned: true });
+        return sendJson(res, 200, { ok: true, burned: true }, q.headers);
       }
 
       // Zero-knowledge encrypted WebRTC P2P signaling channel (10-min TTL, burn-on-handshake)
       if (pathname === "/api/v1/p2p") {
         if (method !== "POST") return sendJson(res, 405, { error: "Method not allowed" });
+        if (!checkServerAuth(req)) return sendJson(res, 401, { error: "Unauthorized" });
         sweepExpired();
         if (hasInvalidBinaryCt(req)) {
           return sendJson(res, 415, { error: "Content-Type must be application/octet-stream" });
         }
+        const rawAnswerAuthSha = String(req.headers["x-brave-answer-auth-sha256"] || "").trim().toLowerCase();
+        if (!HEX64_RE.test(rawAnswerAuthSha)) {
+          return sendJson(res, 400, { error: "X-Brave-Answer-Auth-Sha256 header required (64 hex chars)" });
+        }
+        const q = checkLocalQuota(req, "blob", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers);
         const read = await readBody(req, MAX_P2P_SIGNAL_BYTES);
-        if ("error" in read) return sendJson(res, read.status, { error: read.error });
+        if ("error" in read) return sendJson(res, read.status, { error: read.error }, q.headers);
         if (read.bytes.byteLength < MIN_P2P_SIGNAL_BYTES) {
-          return sendJson(res, 400, { error: "Encrypted signal payload is too short" });
+          return sendJson(res, 400, { error: "Encrypted signal payload is too short" }, q.headers);
+        }
+        if (p2pRooms.size >= maxP2pRooms) {
+          return sendJson(res, 507, { error: "P2P signaling capacity reached" }, q.headers);
         }
         const id = `p2p_${crypto.randomBytes(16).toString("hex")}`;
         const token = randId(24);
         const tokenSha256 = sha256Hex(token);
         const expiresAtMs = Date.now() + P2P_TTL_SECONDS * 1000;
         const expiresAt = new Date(expiresAtMs).toISOString();
-        p2pRooms.set(id, { id, tokenSha256, offer: read.bytes, answer: null, expiresAt, expiresAtMs });
-        return sendJson(res, 201, { id, token, expiresAt });
+        p2pRooms.set(id, { id, tokenSha256, answerAuthSha256: rawAnswerAuthSha, offer: read.bytes, answer: null, expiresAt, expiresAtMs });
+        return sendJson(res, 201, { id, token, expiresAt }, q.headers);
       }
 
       const mP2pOffer = /^\/api\/v1\/p2p\/([^/]+)\/offer$/.exec(pathname);
       if (mP2pOffer) {
         if (method !== "GET" && method !== "HEAD") return sendJson(res, 405, { error: "Method not allowed" });
+        if (!checkServerAuth(req)) return sendJson(res, 401, { error: "Unauthorized" }, {}, headOnly);
+        const q = checkLocalQuota(req, "read", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers, headOnly);
         sweepExpired();
         const id = mP2pOffer[1];
-        if (!P2P_ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, {}, headOnly);
+        if (!P2P_ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, q.headers, headOnly);
         const rec = p2pRooms.get(id);
-        if (!rec) return sendJson(res, 404, { error: "Not found" }, {}, headOnly);
-        if (rec.answer !== null) return sendJson(res, 409, { error: "P2P room already claimed" }, {}, headOnly);
+        if (!rec) return sendJson(res, 404, { error: "Not found" }, q.headers, headOnly);
+        if (rec.answer !== null) return sendJson(res, 409, { error: "P2P room already claimed" }, q.headers, headOnly);
         res.writeHead(200, secHeaders({
           "Content-Type": "application/octet-stream",
           "Content-Length": String(rec.offer.byteLength),
           "Cache-Control": "no-store",
           ...NO_INDEX_HEADER,
+          ...q.headers,
           "X-Brave-Expires-At": rec.expiresAt,
         }));
         res.end(headOnly ? undefined : Buffer.from(rec.offer));
@@ -2531,34 +2884,43 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
       const mP2pAns = /^\/api\/v1\/p2p\/([^/]+)\/answer$/.exec(pathname);
       if (mP2pAns) {
         if (method !== "POST" && method !== "GET") return sendJson(res, 405, { error: "Method not allowed" });
+        if (!checkServerAuth(req)) return sendJson(res, 401, { error: "Unauthorized" });
+        const q = checkLocalQuota(req, "read", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers);
         sweepExpired();
         const id = mP2pAns[1];
-        if (!P2P_ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" });
+        if (!P2P_ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, q.headers);
         if (method === "POST") {
           if (hasInvalidBinaryCt(req)) {
-            return sendJson(res, 415, { error: "Content-Type must be application/octet-stream" });
+            return sendJson(res, 415, { error: "Content-Type must be application/octet-stream" }, q.headers);
           }
+          const rawAnswerAuth = String(req.headers["x-brave-answer-auth"] || "").trim();
           const read = await readBody(req, MAX_P2P_SIGNAL_BYTES);
-          if ("error" in read) return sendJson(res, read.status, { error: read.error });
+          if ("error" in read) return sendJson(res, read.status, { error: read.error }, q.headers);
           if (read.bytes.byteLength < MIN_P2P_SIGNAL_BYTES) {
-            return sendJson(res, 400, { error: "Encrypted answer payload is too short" });
+            return sendJson(res, 400, { error: "Encrypted answer payload is too short" }, q.headers);
           }
           const rec = p2pRooms.get(id);
-          if (!rec) return sendJson(res, 404, { error: "Not found" });
-          if (rec.answer !== null) return sendJson(res, 409, { error: "Answer already submitted" });
+          if (!rec) return sendJson(res, 404, { error: "Not found" }, q.headers);
+          if (rec.answerAuthSha256) {
+            if (!rawAnswerAuth || !ctHexEq(rec.answerAuthSha256, sha256Hex(rawAnswerAuth))) {
+              return sendJson(res, 403, { error: "Invalid or missing P2P answer capability" }, q.headers);
+            }
+          }
+          if (rec.answer !== null) return sendJson(res, 409, { error: "Answer already submitted" }, q.headers);
           rec.answer = read.bytes;
-          return sendJson(res, 200, { ok: true });
+          return sendJson(res, 200, { ok: true }, q.headers);
         }
         const rawTok = String(req.headers["x-brave-token"] || "").trim() ||
           ((/^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || "").trim()) || [])[1] || "").trim();
-        if (!rawTok) return sendJson(res, 403, { error: "Sender token required" });
+        if (!rawTok) return sendJson(res, 403, { error: "Sender token required" }, q.headers);
         const rec = p2pRooms.get(id);
-        if (!rec) return sendJson(res, 404, { error: "Not found" });
+        if (!rec) return sendJson(res, 404, { error: "Not found" }, q.headers);
         if (!ctHexEq(rec.tokenSha256, sha256Hex(rawTok))) {
-          return sendJson(res, 403, { error: "Invalid token" });
+          return sendJson(res, 403, { error: "Invalid token" }, q.headers);
         }
         if (rec.answer === null) {
-          res.writeHead(204, secHeaders({ "Cache-Control": "no-store", ...NO_INDEX_HEADER }));
+          res.writeHead(204, secHeaders({ "Cache-Control": "no-store", ...NO_INDEX_HEADER, ...q.headers }));
           res.end();
           return;
         }
@@ -2571,6 +2933,7 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
           "Content-Length": String(payload.byteLength),
           "Cache-Control": "no-store",
           ...NO_INDEX_HEADER,
+          ...q.headers,
           "X-Brave-Burned": "true",
         }));
         res.end(payload);
@@ -2580,32 +2943,38 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
       const mP2pDel = /^\/api\/v1\/p2p\/([^/]+)$/.exec(pathname);
       if (mP2pDel) {
         if (method !== "DELETE") return sendJson(res, 405, { error: "Method not allowed" });
+        if (!checkServerAuth(req)) return sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        const q = checkLocalQuota(req, "read", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers);
         sweepExpired();
         const id = mP2pDel[1];
-        if (!P2P_ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" });
+        if (!P2P_ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, q.headers);
         const rawTok = String(req.headers["x-brave-token"] || "").trim() ||
           ((/^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || "").trim()) || [])[1] || "").trim();
-        if (!rawTok) return sendJson(res, 403, { ok: false, error: "Sender token required" });
+        if (!rawTok) return sendJson(res, 403, { ok: false, error: "Sender token required" }, q.headers);
         const rec = p2pRooms.get(id);
-        if (!rec) return sendJson(res, 404, { ok: false, error: "Not found" });
+        if (!rec) return sendJson(res, 404, { ok: false, error: "Not found" }, q.headers);
         if (!ctHexEq(rec.tokenSha256, sha256Hex(rawTok))) {
-          return sendJson(res, 403, { ok: false, error: "Invalid token" });
+          return sendJson(res, 403, { ok: false, error: "Invalid token" }, q.headers);
         }
         rec.offer?.fill(0);
         rec.answer?.fill(0);
         p2pRooms.delete(id);
-        return sendJson(res, 200, { ok: true, burned: true });
+        return sendJson(res, 200, { ok: true, burned: true }, q.headers);
       }
 
       if (pathname === "/api/v1/pubkeys" && method === "POST") {
+        if (!checkServerAuth(req)) return sendJson(res, 401, { error: "Unauthorized" });
         sweepExpired();
         if (hasInvalidBinaryCt(req)) {
           return sendJson(res, 415, { error: "Content-Type must be application/octet-stream" });
         }
+        const q = checkLocalQuota(req, "pubkey", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers);
         const read = await readBody(req, 40000);
-        if ("error" in read) return sendJson(res, 400, { error: read.error });
+        if ("error" in read) return sendJson(res, 400, { error: read.error }, q.headers);
         const check = validatePivpub01(read.bytes);
-        if (!check.valid) return sendJson(res, 400, { error: check.error });
+        if (!check.valid) return sendJson(res, 400, { error: check.error }, q.headers);
         const id = randId(12);
         const pubSha256 = sha256Hex(read.bytes);
         const prekeyToken = randId(24);
@@ -2615,52 +2984,61 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
         const label = decodeLabelFromReqHeaders(req.headers);
         const expiresAtMs = Date.now() + PUBKEY_TTL * 1000;
         const expiresAt = new Date(expiresAtMs).toISOString();
-        const rec = { id, bytes: read.bytes, pubSha256, prekeyTokenSha256, prekeySignerPubHex, prekeys: [], spentPrekeyIds: [], label, expiresAt, expiresAtMs };
-        pubkeys.set(id, rec);
+        const meta = { id, sizeBytes: read.bytes.byteLength, pubSha256, prekeyTokenSha256, prekeySignerPubHex, prekeys: [], spentPrekeyIds: [], label, expiresAt, expiresAtMs };
         if (pubkeysDir) {
-          fs.writeFileSync(path.join(pubkeysDir, `${id}.pub`), read.bytes);
-          fs.writeFileSync(path.join(pubkeysDir, `${id}.json`), JSON.stringify({ id, pubSha256, prekeyTokenSha256, prekeySignerPubHex, prekeys: [], spentPrekeyIds: [], label, expiresAt, expiresAtMs }));
+          casAtomicWrite(path.join(pubkeysDir, `${id}.pub`), read.bytes);
+          casAtomicWrite(path.join(pubkeysDir, `${id}.json`), JSON.stringify(meta));
+          pubkeys.set(id, meta);
+        } else {
+          pubkeys.set(id, { ...meta, bytes: read.bytes });
         }
-        return sendJson(res, 201, { id, bytes: read.bytes.byteLength, pubSha256, label, expiresAt, prekeyToken });
+        return sendJson(res, 201, { id, bytes: read.bytes.byteLength, pubSha256, label, expiresAt, prekeyToken }, q.headers);
       }
 
       const mPrekeysUp = /^\/api\/v1\/inbox\/([^/]+)\/prekeys$/.exec(pathname);
       if (mPrekeysUp) {
         if (method !== "POST") return sendJson(res, 405, { error: "Method not allowed" });
+        if (!checkServerAuth(req)) return sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        const q = checkLocalQuota(req, "pubkey", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers);
         const id = mPrekeysUp[1];
-        if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" });
+        if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, q.headers);
         const rawTok = String(req.headers["x-brave-prekey-token"] || req.headers["x-brave-token"] || "").trim() ||
           ((/^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || "").trim()) || [])[1] || "").trim();
-        if (!rawTok) return sendJson(res, 403, { ok: false, error: "Prekey creator token required" });
+        if (!rawTok) return sendJson(res, 403, { ok: false, error: "Prekey creator token required" }, q.headers);
         const rec = getPubkeyRec(id);
-        if (!rec) return sendJson(res, 404, { ok: false, error: "Public key not found" });
+        if (!rec) return sendJson(res, 404, { ok: false, error: "Public key not found" }, q.headers);
         if (!rec.prekeyTokenSha256 || !ctHexEq(rec.prekeyTokenSha256, sha256Hex(rawTok))) {
-          return sendJson(res, 403, { ok: false, error: "Invalid prekey token" });
+          return sendJson(res, 403, { ok: false, error: "Invalid prekey token" }, q.headers);
         }
         const read = await readBody(req, 2_500_000);
-        if ("error" in read) return sendJson(res, read.status, { ok: false, error: read.error });
+        if ("error" in read) return sendJson(res, read.status, { ok: false, error: read.error }, q.headers);
         let body;
-        try { body = JSON.parse(DEC.decode(read.bytes)); } catch { return sendJson(res, 400, { ok: false, error: "Malformed JSON" }); }
+        try { body = JSON.parse(DEC.decode(read.bytes)); } catch { return sendJson(res, 400, { ok: false, error: "Malformed JSON" }, q.headers); }
         if (!Array.isArray(body?.prekeys) || body.prekeys.length < 1 || body.prekeys.length > 32) {
-          return sendJson(res, 400, { ok: false, error: "Expected prekeys array of 1..32 entries" });
+          return sendJson(res, 400, { ok: false, error: "Expected prekeys array of 1..32 entries" }, q.headers);
         }
         const clean = [];
         const seen = new Set();
         for (const item of body.prekeys) {
           if (!item || typeof item.prekeyId !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(item.prekeyId) || seen.has(item.prekeyId)) {
-            return sendJson(res, 400, { ok: false, error: "Invalid prekeyId" });
+            return sendJson(res, 400, { ok: false, error: "Invalid prekeyId" }, q.headers);
           }
           if (typeof item.pubkeyB64 !== "string" || typeof item.sigB64 !== "string") {
-            return sendJson(res, 400, { ok: false, error: "Missing pubkeyB64 or sigB64" });
+            return sendJson(res, 400, { ok: false, error: "Missing pubkeyB64 or sigB64" }, q.headers);
           }
           const pkBytes = new Uint8Array(Buffer.from(item.pubkeyB64, "base64"));
           const check = validatePivpub01(pkBytes);
-          if (!check.valid) return sendJson(res, 400, { ok: false, error: `Invalid prekey: ${check.error}` });
+          if (!check.valid) return sendJson(res, 400, { ok: false, error: `Invalid prekey: ${check.error}` }, q.headers);
           seen.add(item.prekeyId);
           clean.push({ prekeyId: item.prekeyId, pubkeyB64: item.pubkeyB64, sigB64: item.sigB64 });
         }
         if (typeof body.signerPubHex === "string" && HEX64_RE.test(body.signerPubHex)) {
-          rec.prekeySignerPubHex = body.signerPubHex.toLowerCase();
+          const normSigner = body.signerPubHex.toLowerCase();
+          if (rec.prekeySignerPubHex && !ctHexEq(rec.prekeySignerPubHex, normSigner)) {
+            return sendJson(res, 409, { ok: false, error: "Prekey signer key is already bound for this address" }, q.headers);
+          }
+          rec.prekeySignerPubHex = normSigner;
         }
         const liveIds = new Set((rec.prekeys || []).map((p) => p.prekeyId));
         const spentIds = new Set(rec.spentPrekeyIds || []);
@@ -2674,21 +3052,35 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
         }
         rec.prekeys = nextPool;
         if (pubkeysDir) {
-          fs.writeFileSync(path.join(pubkeysDir, `${id}.json`), JSON.stringify({ id: rec.id, pubSha256: rec.pubSha256, prekeyTokenSha256: rec.prekeyTokenSha256, prekeySignerPubHex: rec.prekeySignerPubHex, prekeys: rec.prekeys, spentPrekeyIds: rec.spentPrekeyIds || [], label: rec.label, expiresAt: rec.expiresAt, expiresAtMs: rec.expiresAtMs }));
+          casAtomicWrite(path.join(pubkeysDir, `${id}.json`), JSON.stringify({ id: rec.id, sizeBytes: rec.sizeBytes, pubSha256: rec.pubSha256, prekeyTokenSha256: rec.prekeyTokenSha256, prekeySignerPubHex: rec.prekeySignerPubHex, prekeys: rec.prekeys, spentPrekeyIds: rec.spentPrekeyIds || [], label: rec.label, expiresAt: rec.expiresAt, expiresAtMs: rec.expiresAtMs }));
         }
-        return sendJson(res, 200, { ok: true, count: rec.prekeys.length });
+        return sendJson(res, 200, { ok: true, count: rec.prekeys.length }, q.headers);
       }
 
       const mPrekeyPop = /^\/api\/v1\/inbox\/([^/]+)\/prekey$/.exec(pathname);
       if (mPrekeyPop) {
-        if (method !== "GET") return sendJson(res, 405, { error: "Method not allowed" });
+        if (method !== "POST") return sendJson(res, 405, { error: "Method not allowed; use POST to claim a one-time prekey" });
+        if (!checkServerAuth(req)) return sendJson(res, 401, { error: "Unauthorized" });
+        const q = checkLocalQuota(req, "prekey_pop", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers);
         const id = mPrekeyPop[1];
-        if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" });
+        if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, q.headers);
         const rec = getPubkeyRec(id);
-        if (!rec) return sendJson(res, 404, { error: "Public key not found" });
+        if (!rec) return sendJson(res, 404, { error: "Public key not found" }, q.headers);
+        if (rateLimit) {
+          const nowSec = Math.floor(Date.now() / 1000);
+          const bucket = Math.floor(nowSec / 60);
+          const used = rec.prekeyPopRl && rec.prekeyPopRl.bucket === bucket ? rec.prekeyPopRl.count : 0;
+          if (used >= LOCAL_PREKEY_POP_INBOX_MINUTE_LIMIT) {
+            const retryAfter = Math.max(1, (bucket + 1) * 60 - nowSec);
+            return sendJson(res, 429, { error: "Inbox one-time key rate limit exceeded. Please wait before retrying.", retryAfter }, { ...q.headers, "Retry-After": String(retryAfter) });
+          }
+          rec._nextPopBucket = bucket;
+          rec._nextPopUsed = used;
+        }
         const pool = rec.prekeys || [];
         if (!pool.length) {
-          res.writeHead(204, secHeaders({ "Cache-Control": "no-store", ...NO_INDEX_HEADER }));
+          res.writeHead(204, secHeaders({ "Cache-Control": "no-store", ...NO_INDEX_HEADER, ...q.headers }));
           res.end();
           return;
         }
@@ -2696,24 +3088,32 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
         rec.prekeys = pool;
         rec.spentPrekeyIds = rec.spentPrekeyIds || [];
         if (!rec.spentPrekeyIds.includes(popped.prekeyId)) rec.spentPrekeyIds.push(popped.prekeyId);
-        if (pubkeysDir) {
-          fs.writeFileSync(path.join(pubkeysDir, `${id}.json`), JSON.stringify({ id: rec.id, pubSha256: rec.pubSha256, prekeyTokenSha256: rec.prekeyTokenSha256, prekeySignerPubHex: rec.prekeySignerPubHex, prekeys: rec.prekeys, spentPrekeyIds: rec.spentPrekeyIds, label: rec.label, expiresAt: rec.expiresAt, expiresAtMs: rec.expiresAtMs }));
+        if (rateLimit) {
+          rec.prekeyPopRl = { bucket: rec._nextPopBucket, count: rec._nextPopUsed + 1 };
         }
-        return sendJson(res, 200, { prekeyId: popped.prekeyId, pubkeyB64: popped.pubkeyB64, sigB64: popped.sigB64, signerPubHex: rec.prekeySignerPubHex || "", remaining: pool.length });
+        if (pubkeysDir) {
+          casAtomicWrite(path.join(pubkeysDir, `${id}.json`), JSON.stringify({ id: rec.id, sizeBytes: rec.sizeBytes, pubSha256: rec.pubSha256, prekeyTokenSha256: rec.prekeyTokenSha256, prekeySignerPubHex: rec.prekeySignerPubHex, prekeys: rec.prekeys, spentPrekeyIds: rec.spentPrekeyIds, label: rec.label, expiresAt: rec.expiresAt, expiresAtMs: rec.expiresAtMs }));
+        }
+        return sendJson(res, 200, { prekeyId: popped.prekeyId, pubkeyB64: popped.pubkeyB64, sigB64: popped.sigB64, signerPubHex: rec.prekeySignerPubHex || "", remaining: pool.length }, q.headers);
       }
 
       const mPk = /^\/api\/v1\/pubkeys\/([^/]+)$/.exec(pathname);
       if (mPk && (method === "GET" || method === "HEAD")) {
+        if (!checkServerAuth(req)) return sendJson(res, 401, { error: "Unauthorized" }, {}, headOnly);
+        const q = checkLocalQuota(req, "read", 0, 1);
+        if (q.denied) return sendJson(res, q.denied.status, q.denied.body, q.denied.headers, headOnly);
         const id = mPk[1];
-        if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, {}, headOnly);
+        if (!ID_RE.test(id)) return sendJson(res, 400, { error: "Invalid id" }, q.headers, headOnly);
         const rec = getPubkeyRec(id);
-        if (!rec) return sendJson(res, 404, { error: "Public key not found" }, {}, headOnly);
+        const pkBuf = rec ? readPubkeyBytes(rec) : null;
+        if (!rec || !pkBuf) return sendJson(res, 404, { error: "Public key not found" }, q.headers, headOnly);
         const lblHdrs = encodeLabelHeaders(rec.label);
         res.writeHead(200, secHeaders({
           "Content-Type": "application/octet-stream",
-          "Content-Length": String(rec.bytes.byteLength),
+          "Content-Length": String(pkBuf.byteLength),
           "Cache-Control": "no-store",
           ...NO_INDEX_HEADER,
+          ...q.headers,
           "X-Brave-Pub-Sha256": rec.pubSha256,
           "X-Brave-Label": lblHdrs["X-Brave-Label"] || "",
           ...(lblHdrs["X-Brave-Label-Encoding"] ? { "X-Brave-Label-Encoding": lblHdrs["X-Brave-Label-Encoding"] } : {}),
@@ -2721,7 +3121,7 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
           ...(rec.prekeySignerPubHex ? { "X-Brave-Prekey-Signer": rec.prekeySignerPubHex } : {}),
           "X-Brave-Prekeys-Remaining": String((rec.prekeys || []).length),
         }));
-        res.end(headOnly ? undefined : Buffer.from(rec.bytes));
+        res.end(headOnly ? undefined : pkBuf);
         return;
       }
 
@@ -2899,6 +3299,9 @@ export function createLocalServer({ dataDir = null, casToken = "" } = {}) {
       sendJson(res, 500, { error: err instanceof Error ? err.message : "Internal server error" });
     }
   });
+  srv.headersTimeout = 15_000;
+  srv.requestTimeout = 120_000;
+  return srv;
 }
 
 // ---------------------------------------------------------------------------
@@ -3529,8 +3932,8 @@ const CMD_SPECS = {
     maxPos: 0,
   },
   serve: {
-    booleans: new Set(["help", "h"]),
-    values: new Set(["host", "port", "data-dir", "cas-token"]),
+    booleans: new Set(["allow-unauthenticated", "help", "h"]),
+    values: new Set(["host", "port", "data-dir", "cas-token", "auth-token"]),
     optValues: new Set(),
     maxPos: 0,
   },
@@ -3628,10 +4031,10 @@ USAGE:
   node brave-cli.mjs receive-send <pubkey-or-to-url> [--note text] [--file path] [--pass psk] [--kdf argon2id|pbkdf2] [--sign-pq [key.json]] [--sign [key.json]] [--legacy-v1] [--out file.pivault] [--upload] [--burn|--24h|--7d] [--server url] [--json]
   node brave-cli.mjs receive-open <pivault-or-url> --key <key.sec-or-paper-seed> [--key-pass pass] [--pass psk] [--expect-signer words-or-fp] [--out dir] [--json]
   (Aliases: pq-keygen = receive-init, pq-seal = receive-send, pq-open = receive-open)
-  node brave-cli.mjs verify-release [--url https://brave.new] [--dns] [--dns-host _release.brave.new] [--github jonashertner/brave-new] [--tag v2.0.3] [--manifest RELEASE-MANIFEST.json] [--integrity integrity.json] [--check-assets] [--json]
+  node brave-cli.mjs verify-release [--url https://brave.new] [--dns] [--dns-host _release.brave.new] [--github jonashertner/brave-new] [--tag v2.0.4] [--manifest RELEASE-MANIFEST.json] [--integrity integrity.json] [--check-assets] [--json]
   node brave-cli.mjs fs <init|add|ls|tree|cat|get|mkdir|rm|mv|log|verify|restore|export-offline|import-offline|recover-key|lease|revoke-lease|ask|mount-mcp|proposals|accept-proposal|discard-proposal|sync|mount> [...]
   (Alias: bravefs = fs)
-  node brave-cli.mjs serve [--host 127.0.0.1] [--port 8787] [--data-dir ./data] [--cas-token secret]
+  node brave-cli.mjs serve [--host 127.0.0.1] [--port 8787] [--data-dir ./data] [--auth-token secret] [--cas-token secret] [--allow-unauthenticated]
   node brave-cli.mjs mcp [--server https://brave.new]
 
 EXIT CODES:
@@ -3831,17 +4234,29 @@ export async function cliMain(argv = process.argv.slice(2)) {
   }
 
   if (cmd === "serve") {
-    const host = flags.host || "127.0.0.1";
+    const host = String(flags.host || "127.0.0.1").trim();
     const port = Number(flags.port || process.env.PORT || 8787);
     const casToken = flags["cas-token"] || process.env.BRAVE_CAS_TOKEN || "";
-    const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
-    if (!isLoopback && !casToken) {
-      process.stderr.write("WARNING: Binding /cas/* to a non-loopback host without --cas-token leaves CAS writes unauthenticated. Set --cas-token or BRAVE_CAS_TOKEN.\n");
+    const authToken = flags["auth-token"] || process.env.BRAVE_SERVE_TOKEN || "";
+    const allowUnauth = Boolean(flags["allow-unauthenticated"]);
+    const normHost = host.toLowerCase();
+    const isLoopback = normHost === "127.0.0.1" || normHost === "localhost" || normHost === "::1" || normHost === "[::1]";
+    if (!isLoopback && !authToken && !allowUnauth) {
+      throw new CliError(
+        "Refusing to bind serve to a non-loopback host without --auth-token (or BRAVE_SERVE_TOKEN). Keep serve on 127.0.0.1, set --auth-token, or pass --allow-unauthenticated only behind an authenticating reverse proxy.",
+        2
+      );
     }
-    const srv = createLocalServer({ dataDir: flags["data-dir"] || null, casToken });
+    if (!isLoopback && !authToken && allowUnauth) {
+      process.stderr.write("WARNING: Binding serve to a non-loopback host with --allow-unauthenticated exposes blob, pubkey, P2P, /mcp, and /cas/* APIs without server authentication.\n");
+      if (!casToken) {
+        process.stderr.write("WARNING: Binding /cas/* to a non-loopback host without --cas-token leaves CAS writes unauthenticated. Set --cas-token or BRAVE_CAS_TOKEN.\n");
+      }
+    }
+    const srv = createLocalServer({ dataDir: flags["data-dir"] || null, casToken, authToken });
     await new Promise((resolve) => srv.listen(port, host, resolve));
     const addr = srv.address();
-    process.stderr.write(`brave.new local server v${VERSION} listening on http://${host}:${addr.port}\n`);
+    process.stderr.write(`brave.new local server v${VERSION} listening on http://${host}:${addr.port}${authToken ? " (auth required)" : ""}\n`);
     process.stderr.write(`  UI + API + /cas/* + /mcp + /llms.txt + /SKILL.md + /api/openapi.json (zero dependencies)\n`);
     return null; // keeps event loop open
   }

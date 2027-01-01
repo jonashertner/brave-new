@@ -1,6 +1,8 @@
 import {
   BLOB_HOUR_LIMIT,
   DEFAULT_MAX_DOWNLOADS_TIMED,
+  PREKEY_POP_BURST_LIMIT,
+  PREKEY_POP_BURST_WINDOW_SEC,
   PUBKEY_HOUR_LIMIT,
   READ_MINUTE_LIMIT,
   VaultBlobDO,
@@ -175,7 +177,7 @@ function hasInvalidBinaryContentType(req: Request): boolean {
 
 function isLocalHostname(hostname: string): boolean {
   const h = hostname.toLowerCase();
-  return h === "localhost" || h === "127.0.0.1" || h.endsWith(".test");
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]" || h.endsWith(".test");
 }
 
 function u16LE(b: Uint8Array, o: number): number {
@@ -480,7 +482,7 @@ function rateLimitHeaders(q: QuotaCheckResult): Record<string, string> {
 async function checkQuota(
   req: Request,
   env: Env,
-  scope: "blob" | "pubkey" | "read",
+  scope: "blob" | "pubkey" | "read" | "prekey_pop",
   bytes = 0,
   count = 1
 ): Promise<{ headers: Record<string, string>; denied: Response | null }> {
@@ -518,8 +520,16 @@ async function checkQuota(
 
   // Graceful fallback for legacy unit tests that omit VAULT_QUOTA_DO
   const nowSec = Math.floor(Date.now() / 1000);
-  const limit = scope === "blob" ? BLOB_HOUR_LIMIT : scope === "pubkey" ? PUBKEY_HOUR_LIMIT : READ_MINUTE_LIMIT;
-  const winSec = scope === "read" ? 60 : RATE_WINDOW_SECONDS;
+  const limit =
+    scope === "blob"
+      ? BLOB_HOUR_LIMIT
+      : scope === "pubkey"
+        ? PUBKEY_HOUR_LIMIT
+        : scope === "prekey_pop"
+          ? PREKEY_POP_BURST_LIMIT
+          : READ_MINUTE_LIMIT;
+  const winSec =
+    scope === "read" ? 60 : scope === "prekey_pop" ? PREKEY_POP_BURST_WINDOW_SEC : RATE_WINDOW_SECONDS;
   const bucket = Math.floor(nowSec / winSec);
   const resetSec = (bucket + 1) * winSec;
   if (!env.VAULT_ACCOUNTS) {
@@ -1196,6 +1206,11 @@ async function handleCreateP2p(req: Request, env: Env): Promise<Response> {
     if (declaredLen > MAX_P2P_SIGNAL_BYTES) return jsonNoStore({ error: "Signal payload exceeds 32 KiB limit" }, 413);
   }
 
+  const rawAnswerAuthSha = (req.headers.get("x-brave-answer-auth-sha256") ?? "").trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(rawAnswerAuthSha)) {
+    return jsonNoStore({ error: "X-Brave-Answer-Auth-Sha256 header required (64 hex chars)" }, 400);
+  }
+
   const quota = await checkQuota(req, env, "blob", declaredLen ?? 0, 1);
   if (quota.denied) return quota.denied;
 
@@ -1216,6 +1231,7 @@ async function handleCreateP2p(req: Request, env: Env): Promise<Response> {
   const record: P2pSignalRecord = {
     id,
     tokenSha256,
+    answerAuthSha256: rawAnswerAuthSha,
     offerB64: bytesToBase64(read.bytes),
     answerB64: null,
     createdAt: new Date(now).toISOString(),
@@ -1285,6 +1301,8 @@ async function handlePostP2pAnswer(
     if (n < MIN_P2P_SIGNAL_BYTES) return jsonNoStore({ error: "Encrypted answer payload is too short" }, 400, rlHeaders);
     if (n > MAX_P2P_SIGNAL_BYTES) return jsonNoStore({ error: "Answer payload exceeds 32 KiB limit" }, 413, rlHeaders);
   }
+  const rawAnswerAuth = (req.headers.get("x-brave-answer-auth") ?? "").trim();
+  const answerAuthSha256 = rawAnswerAuth ? await sha256Hex(rawAnswerAuth) : "";
   const read = await readBoundedBody(req.body, MAX_P2P_SIGNAL_BYTES);
   if ("error" in read) return jsonNoStore({ error: read.error }, read.status, rlHeaders);
   if (read.bytes.byteLength < MIN_P2P_SIGNAL_BYTES) {
@@ -1295,9 +1313,13 @@ async function handlePostP2pAnswer(
   const ansRes = await stub.fetch("https://vault-blob.internal/p2p/answer", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ answerB64: bytesToBase64(read.bytes) }),
+    body: JSON.stringify({
+      answerB64: bytesToBase64(read.bytes),
+      ...(answerAuthSha256 ? { answerAuthSha256 } : {}),
+    }),
   });
   if (ansRes.status === 404) return jsonNoStore({ error: "Not found" }, 404, rlHeaders);
+  if (ansRes.status === 403) return jsonNoStore({ error: "Invalid or missing P2P answer capability" }, 403, rlHeaders);
   if (ansRes.status === 409) return jsonNoStore({ error: "Answer already submitted" }, 409, rlHeaders);
   if (!ansRes.ok) return jsonNoStore({ error: "Could not store answer" }, ansRes.status, rlHeaders);
   return jsonNoStore({ ok: true }, 200, rlHeaders);
@@ -1549,6 +1571,10 @@ async function handlePopPrekey(
     );
   }
   const data = (await res.json()) as Record<string, unknown>;
+  if (res.status === 429) {
+    const retryAfter = typeof data.retryAfter === "number" ? Math.max(1, Math.floor(data.retryAfter)) : 60;
+    return jsonNoStore(data, 429, { ...rlHeaders, "Retry-After": String(retryAfter) });
+  }
   if (res.status === 404) {
     if (typeof data.expiredR2Key === "string") {
       ctx.waitUntil(
@@ -1905,8 +1931,8 @@ export default {
 
       const mPrekeyPop = /^\/api\/v1\/inbox\/([^/]+)\/prekey$/.exec(pathname);
       if (mPrekeyPop) {
-        if (method !== "GET") return jsonNoStore({ error: "Method not allowed" }, 405);
-        const quota = await checkQuota(request, env, "read", 0, 1);
+        if (method !== "POST") return jsonNoStore({ error: "Method not allowed; use POST to claim a one-time prekey" }, 405);
+        const quota = await checkQuota(request, env, "prekey_pop", 0, 1);
         if (quota.denied) return quota.denied;
         const id = mPrekeyPop[1]!;
         if (!ID_RE.test(id)) return jsonNoStore({ error: "Invalid id" }, 400, quota.headers);

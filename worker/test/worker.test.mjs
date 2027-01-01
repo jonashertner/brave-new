@@ -238,7 +238,7 @@ test("Discovery endpoints: /llms.txt, /SKILL.md, /api/openapi.json, /.well-known
   const agentCard = await agentRes.json();
   assert.equal(agentCard.schema, "https://a2a-protocol.org/rel/agent-card");
   assert.equal(agentCard.name, "brave.new");
-  assert.equal(agentCard.version, "2.0.3");
+  assert.equal(agentCard.version, "2.0.4");
   assert.equal(agentCard.zeroKnowledge, true);
   assert.equal(agentCard.endpoints.mcpRemote, "https://brave.new/mcp");
   assert.equal(agentCard.cliExitCodes["3"], "not_found_or_burned");
@@ -809,27 +809,39 @@ test("Zero-knowledge P2P signaling: create, anti-preview offer, 409 double-answe
     const encOffer = crypto.randomBytes(512);
     const encAnswer = crypto.randomBytes(384);
 
-    // Oversized (> 32 KiB) rejected with 413; too short rejected with 400; wrong CT rejected with 415
+    const answerAuth = "p2p_answer_cap_token_test_123456";
+    const answerAuthSha256 = crypto.createHash("sha256").update(answerAuth, "utf8").digest("hex");
+
+    // Missing/invalid X-Brave-Answer-Auth-Sha256 rejected with 400; oversized (> 32 KiB) rejected with 413; too short rejected with 400; wrong CT rejected with 415
     assert.equal((await worker.fetch(new Request("https://brave.new/api/v1/p2p", {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
+      body: encOffer,
+    }), env, ctx)).status, 400);
+    assert.equal((await worker.fetch(new Request("https://brave.new/api/v1/p2p", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream", "X-Brave-Answer-Auth-Sha256": answerAuthSha256 },
       body: new Uint8Array(32769),
     }), env, ctx)).status, 413);
     assert.equal((await worker.fetch(new Request("https://brave.new/api/v1/p2p", {
       method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
+      headers: { "Content-Type": "application/octet-stream", "X-Brave-Answer-Auth-Sha256": answerAuthSha256 },
       body: new Uint8Array(12),
     }), env, ctx)).status, 400);
     assert.equal((await worker.fetch(new Request("https://brave.new/api/v1/p2p", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Brave-Answer-Auth-Sha256": answerAuthSha256 },
       body: '{"sdp":"plain"}',
     }), env, ctx)).status, 415);
 
     // 1. POST /api/v1/p2p creates encrypted room with p2p_ ID & sender token
     const createRes = await worker.fetch(new Request("https://brave.new/api/v1/p2p", {
       method: "POST",
-      headers: { "Content-Type": "application/octet-stream", "CF-Connecting-IP": "203.0.113.10" },
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-Brave-Answer-Auth-Sha256": answerAuthSha256,
+        "CF-Connecting-IP": "203.0.113.10",
+      },
       body: encOffer,
     }), env, ctx);
     assert.equal(createRes.status, 201);
@@ -866,16 +878,26 @@ test("Zero-knowledge P2P signaling: create, anti-preview offer, 409 double-answe
     }), env, ctx);
     assert.equal(pollWait.status, 204);
 
-    // 4. POST /answer accepts first answer (200), rejects oversized (413), rejects second answer with 409 Conflict!
+    // 4. POST /answer requires X-Brave-Answer-Auth (403 on missing/wrong without poisoning room), rejects oversized (413), accepts valid first answer (200), rejects second answer with 409 Conflict!
     assert.equal((await worker.fetch(new Request(`https://brave.new/api/v1/p2p/${id}/answer`, {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
+      body: crypto.randomBytes(64),
+    }), env, ctx)).status, 403);
+    assert.equal((await worker.fetch(new Request(`https://brave.new/api/v1/p2p/${id}/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream", "X-Brave-Answer-Auth": "wrong-answer-cap" },
+      body: crypto.randomBytes(64),
+    }), env, ctx)).status, 403);
+    assert.equal((await worker.fetch(new Request(`https://brave.new/api/v1/p2p/${id}/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream", "X-Brave-Answer-Auth": answerAuth },
       body: new Uint8Array(32769),
     }), env, ctx)).status, 413);
 
     const ans1 = await worker.fetch(new Request(`https://brave.new/api/v1/p2p/${id}/answer`, {
       method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
+      headers: { "Content-Type": "application/octet-stream", "X-Brave-Answer-Auth": answerAuth },
       body: encAnswer,
     }), env, ctx);
     assert.equal(ans1.status, 200);
@@ -883,7 +905,7 @@ test("Zero-knowledge P2P signaling: create, anti-preview offer, 409 double-answe
 
     const ans2 = await worker.fetch(new Request(`https://brave.new/api/v1/p2p/${id}/answer`, {
       method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
+      headers: { "Content-Type": "application/octet-stream", "X-Brave-Answer-Auth": answerAuth },
       body: crypto.randomBytes(200),
     }), env, ctx);
     assert.equal(ans2.status, 409, "Second answer MUST be rejected with 409 Conflict");
@@ -905,7 +927,7 @@ test("Zero-knowledge P2P signaling: create, anti-preview offer, 409 double-answe
     // 6. Sender DELETE cancel flow (403 unauthorized, 200 authorized, 404 after)
     const c2 = await (await worker.fetch(new Request("https://brave.new/api/v1/p2p", {
       method: "POST",
-      headers: { "Content-Type": "application/octet-stream", "CF-Connecting-IP": "203.0.113.10" },
+      headers: { "Content-Type": "application/octet-stream", "X-Brave-Answer-Auth-Sha256": answerAuthSha256, "CF-Connecting-IP": "203.0.113.10" },
       body: encOffer,
     }), env, ctx)).json();
     assert.equal((await worker.fetch(new Request(`https://brave.new/api/v1/p2p/${c2.id}`, { method: "DELETE" }), env, ctx)).status, 403);
@@ -918,7 +940,7 @@ test("Zero-knowledge P2P signaling: create, anti-preview offer, 409 double-answe
     // 7. 10-minute TTL alarm automatically purges abandoned P2P room
     const c3 = await (await worker.fetch(new Request("https://brave.new/api/v1/p2p", {
       method: "POST",
-      headers: { "Content-Type": "application/octet-stream", "CF-Connecting-IP": "203.0.113.10" },
+      headers: { "Content-Type": "application/octet-stream", "X-Brave-Answer-Auth-Sha256": answerAuthSha256, "CF-Connecting-IP": "203.0.113.10" },
       body: encOffer,
     }), env, ctx)).json();
     const doRec = env.VAULT_BLOB_DO.instances.get(c3.id);
@@ -1013,8 +1035,9 @@ test("One-Time PQ Prekey Pool on VaultDropBoxDO: auth upload, secret rejection, 
   assert.equal(up.status, 201);
   const { id, prekeyToken } = await up.json();
 
-  // Empty pool returns 204 No Content (graceful fallback to static key)
-  assert.equal((await worker.fetch(new Request(`https://brave.new/api/v1/inbox/${id}/prekey`), env, ctx)).status, 204);
+  // GET /prekey is rejected with 405; empty pool returns 204 No Content on POST (graceful fallback to static key)
+  assert.equal((await worker.fetch(new Request(`https://brave.new/api/v1/inbox/${id}/prekey`), env, ctx)).status, 405);
+  assert.equal((await worker.fetch(new Request(`https://brave.new/api/v1/inbox/${id}/prekey`, { method: "POST", headers: { "CF-Connecting-IP": "203.0.113.50" } }), env, ctx)).status, 204);
 
   // Build 4 valid signed ephemeral PQ prekeys
   const prekeys = [];
@@ -1057,9 +1080,14 @@ test("One-Time PQ Prekey Pool on VaultDropBoxDO: auth upload, secret rejection, 
   assert.equal(uploadOk.status, 200);
   assert.deepEqual(await uploadOk.json(), { ok: true, count: 4 });
 
-  // Concurrent 8-way pop race against 4 prekeys: exactly 4 distinct 200s and 4 204s!
+  // Concurrent 8-way POST pop race from distinct sender IPs against 4 prekeys: exactly 4 distinct 200s and 4 204s!
   const pops = await Promise.all(
-    Array.from({ length: 8 }, () => worker.fetch(new Request(`https://brave.new/api/v1/inbox/${id}/prekey`), env, ctx))
+    Array.from({ length: 8 }, (_, idx) =>
+      worker.fetch(new Request(`https://brave.new/api/v1/inbox/${id}/prekey`, {
+        method: "POST",
+        headers: { "CF-Connecting-IP": `203.0.113.${60 + idx}` },
+      }), env, ctx)
+    )
   );
   const okPops = pops.filter((r) => r.status === 200);
   const emptyPops = pops.filter((r) => r.status === 204);

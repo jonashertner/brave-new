@@ -20,7 +20,7 @@ import path from "node:path";
 const DEC = new TextDecoder();
 const ENC = new TextEncoder();
 const VAULT_MCP_PROTOCOL_VERSION = "2025-03-26";
-const VAULT_CLI_VERSION = "2.0.3";
+const VAULT_CLI_VERSION = "2.0.4";
 const MAX_MCP_MESSAGE_BYTES = 16 * 1024 * 1024; // 16 MiB stdin frame cap
 const MAX_MCP_READ_BYTES = 4 * 1024 * 1024; // 4 MiB response cap per fs_read
 const MAX_MCP_WRITE_BYTES = 4 * 1024 * 1024; // 4 MiB payload cap per fs_propose_write

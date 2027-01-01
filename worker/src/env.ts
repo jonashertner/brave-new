@@ -57,6 +57,7 @@ export interface QuotaCheckResult {
 export interface P2pSignalRecord {
   id: string;
   tokenSha256: string;
+  answerAuthSha256?: string;
   offerB64: string;
   answerB64: string | null;
   createdAt: string;

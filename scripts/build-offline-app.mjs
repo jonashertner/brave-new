@@ -1,6 +1,6 @@
 /**
  * Builds site/brave-new-local.html: a single, self-contained, zero-network,
- * air-gapped offline edition of brave.new v2.0.3 matching the online Swiss Optical Instrument UI
+ * air-gapped offline edition of brave.new v2.0.4 matching the online Swiss Optical Instrument UI
  * (embedded drifting silver-gelatin seeds light + obsidian darkroom negative AVIF data URIs,
  * dual-cipher BNE2 Flag 0x08, Shamir/OTP splitting + printable carbon-ink recovery cards,
  * zero-knowledge file inspector, botanical SVG seals, QR, 5-Family Sovereign PIVAULT2,
@@ -901,7 +901,7 @@ const fullScript = escapeInlineScript(
 const offlineManifestJson = JSON.stringify({
   "@context": "urn:brave-new:offline-manifest:v1",
   name: "brave.new offline edition",
-  version: "2.0.3",
+  version: "2.0.4",
   zeroNetwork: true,
   csp: "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none';",
   capabilities: [
@@ -1131,7 +1131,7 @@ const html = `<!doctype html>
 </main>
 <footer class="foot"><div class="foot-inner">
 <button type="button" id="about-btn" class="foot-by foot-btn" aria-haspopup="dialog" aria-controls="about-dialog">About brave.new</button>
-<p class="foot-links-row"><span>Offline edition · Zero network · v2.0.3</span></p>
+<p class="foot-links-row"><span>Offline edition · Zero network · v2.0.4</span></p>
 </div></footer>
 </div>
 <dialog id="about-dialog" class="modal modal-about" aria-labelledby="about-title"><div class="modal-head"><h2 id="about-title" class="modal-title">About brave.new</h2><button type="button" id="about-close" class="icon-btn" aria-label="Close">×</button></div><div id="about-body" class="modal-body">

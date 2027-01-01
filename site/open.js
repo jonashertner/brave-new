@@ -813,7 +813,7 @@ export async function mountOpenHub(mount, { onOpenUrl, openReceive, openP2p, ope
         return;
       }
       if (mt) {
-        history.pushState(null, "", u.pathname);
+        history.pushState(null, "", `${u.pathname}${u.hash}`);
         await openReceive?.(mt[1]);
         return;
       }

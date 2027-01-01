@@ -3,7 +3,7 @@
   "protocolVersion": "2025-03-26",
   "name": "brave-new",
   "title": "brave.new Zero-Knowledge Encrypted Handoff",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "Zero-knowledge encrypted secret and file handoff protocol for humans and AI agents (BNE2 dual-cipher XChaCha20 + AES-256-GCM + SHA-512^SHA3-512 + CMT-4 + Padme + Argon2id, 5-Family Sovereign PIVAULT2 X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344-SHAKE + 32 one-time prekeys, GF(256) Shamir & 2-of-2 OTP splitting, and hybrid Ed25519 + SLH-DSA-SHAKE-256f sender receipts).",
   "zeroKnowledge": true,
   "transports": [

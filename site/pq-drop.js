@@ -21,6 +21,8 @@ import { formatSealCode, renderSealSvg } from "./seal-art.js";
 import { isSafeRasterImage, safeDownloadMime } from "./open.js";
 import {
   MAX_HOSTED_BYTES,
+  MAX_HOSTED_PLAIN_BYTES,
+  base64UrlDecode,
   base64UrlEncode,
   bytesToHex,
   copyText,
@@ -36,6 +38,7 @@ const DEC = new TextDecoder();
 const TTL_BY_MODE = { burn: 86400, "1h": 3600, "24h": 86400, "7d": 604800 };
 const PREKEY_STORAGE_PREFIX = "brave-prekeys:";
 const PREKEY_POOL_SIZE = 32;
+const RECV_PIN_PREFIX = "BRAVE-RECV-PIN-V1:";
 
 function groupFingerprint(hex) {
   return hex.toUpperCase().replace(/(.{8})/g, "$1 ").trim();
@@ -76,6 +79,40 @@ function bytesToDataUri(bytes, mime) {
 
 async function sha256Hex(bytes) {
   return bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+}
+
+function ctBytesEq(a, b) {
+  if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || a.byteLength !== b.byteLength) return false;
+  let d = 0;
+  for (let i = 0; i < a.byteLength; i++) d |= a[i] ^ b[i];
+  return d === 0;
+}
+
+export async function computeRecvPinBytes(pubSha256, signerPubHex = "") {
+  const normPub = String(pubSha256 || "").trim().toLowerCase();
+  const normSigner = String(signerPubHex || "").trim().toLowerCase();
+  const msg = ENC.encode(`${RECV_PIN_PREFIX}${normPub}:${normSigner}`);
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", msg));
+}
+
+export async function computeRecvPinB64Url(pubSha256, signerPubHex = "") {
+  return base64UrlEncode(await computeRecvPinBytes(pubSha256, signerPubHex));
+}
+
+export function parseRecvPinFragment(hash) {
+  const raw = String(hash || "").trim();
+  if (!raw || raw === "#") return { kind: "none" };
+  const s = raw.startsWith("#") ? raw.slice(1) : raw;
+  if (!s.startsWith("v.")) return { kind: "invalid" };
+  const b64 = s.slice(2);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(b64)) return { kind: "invalid" };
+  try {
+    const pinBytes = base64UrlDecode(b64);
+    if (pinBytes.byteLength !== 32) return { kind: "invalid" };
+    return { kind: "pinned", pinBytes };
+  } catch {
+    return { kind: "invalid" };
+  }
 }
 
 function prekeySignTranscript(pubSha256, prekeyId, prekeyPubBytes) {
@@ -470,9 +507,15 @@ export async function mountReceiveHub(mount, { focusOpen = false, focusSend = fa
           } catch {}
         }
       }
+      signerKp = null;
 
       const idTag = offlineOnly ? kp.fingerprint.slice(0, 8) : body.id.slice(0, 8);
-      const receiveUrl = offlineOnly ? "Offline keypair (share your public key directly)" : `${location.origin}/to/${body.id}`;
+      let receiveUrl = "Offline keypair (share your public key directly)";
+      if (!offlineOnly) {
+        const pubSha256 = body.pubSha256 || (await sha256Hex(kp.pubFile));
+        const pinB64 = await computeRecvPinB64Url(pubSha256, signerPubHex || "");
+        receiveUrl = `${location.origin}/to/${body.id}#v.${pinB64}`;
+      }
       const dateTag = new Date().toISOString().slice(0, 10);
       const urlField = el("input", { type: "text", class: "mono-field", readonly: true, value: receiveUrl });
       const doCopy = async () => {
@@ -617,8 +660,8 @@ export async function mountReceiveHub(mount, { focusOpen = false, focusSend = fa
       const u = new URL(raw, location.origin);
       const m = /^\/to\/([A-Za-z0-9_-]{12,64})\/?$/.exec(u.pathname);
       if (!m) throw new Error("Expected a brave.new/to/<id> link.");
-      history.pushState(null, "", `/to/${m[1]}`);
-      await mountSendTo(mount, m[1]);
+      history.pushState(null, "", `/to/${m[1]}${u.hash || ""}`);
+      await mountSendTo(mount, m[1], { hash: u.hash || "" });
     } catch (e) {
       toErr.textContent = e.message || "Invalid receiving link.";
       toErr.hidden = false;
@@ -771,7 +814,19 @@ export async function mountReceiveHub(mount, { focusOpen = false, focusSend = fa
   };
 }
 
-export async function mountSendTo(mount, pubId) {
+export async function mountSendTo(mount, pubId, opts = {}) {
+  const rawHash = typeof opts.hash === "string" ? opts.hash : (typeof location !== "undefined" ? location.hash : "");
+  const pinState = parseRecvPinFragment(rawHash);
+  if (pinState.kind === "invalid") {
+    mount.className = "paper-card pad-card";
+    mount.textContent = "";
+    mount.append(
+      el("h1", { class: "serif-h", text: "Invalid receiving link verification pin." }),
+      el("p", { class: "body-muted", text: "The #v. verification fragment on this link is incomplete or corrupted. Ask the recipient for the full link." })
+    );
+    return;
+  }
+
   mount.className = "paper-card pad-card";
   mount.textContent = "";
   mount.append(el("p", { class: "body-muted", text: "Checking receiving link..." }));
@@ -784,7 +839,7 @@ export async function mountSendTo(mount, pubId) {
     mount.append(
       el("h1", { class: "serif-h", text: "Could not reach the server." }),
       el("p", { class: "body-muted", text: "Check your connection and try again." }),
-      el("div", { class: "row" }, el("button", { type: "button", class: "btn-primary btn-sm", text: "Try again", onclick: () => mountSendTo(mount, pubId) }))
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn-primary btn-sm", text: "Try again", onclick: () => mountSendTo(mount, pubId, opts) }))
     );
     return;
   }
@@ -806,17 +861,42 @@ export async function mountSendTo(mount, pubId) {
   try { parsed = await pivault2.pivault2ParsePub(pubBytes, { cryptoEngine: engine }); }
   catch (err) { mount.textContent = `Could not verify recipient key: ${err.message}`; return; }
 
-  // A one-time key belongs to one explicit single-open send. Repeatable
-  // links and .pivault files must remain readable with the permanent key.
+  // Authenticate recipient static key and optional prekey signer against the #v. URL fragment pin.
+  // Unpinned legacy /to/<id> links never trust server-supplied prekey signers or one-time prekeys.
+  let pinnedSignerHex = "";
+  let pinVerified = false;
+  if (pinState.kind === "pinned") {
+    const validBoundSigner = /^[0-9a-f]{64}$/.test(boundSignerHex) ? boundSignerHex : "";
+    const pinWithSigner = validBoundSigner ? await computeRecvPinBytes(pubSha256, validBoundSigner) : null;
+    const pinStaticOnly = await computeRecvPinBytes(pubSha256, "");
+    if (pinWithSigner && ctBytesEq(pinState.pinBytes, pinWithSigner)) {
+      pinVerified = true;
+      pinnedSignerHex = validBoundSigner;
+    } else if (ctBytesEq(pinState.pinBytes, pinStaticOnly)) {
+      pinVerified = true;
+      pinnedSignerHex = "";
+    } else {
+      mount.textContent = "";
+      mount.append(
+        el("h1", { class: "serif-h", text: "Receiving link verification failed." }),
+        el("p", { class: "body-muted", text: "The server's public key or prekey signer does not match this link's #v. verification pin. Nothing was sent." })
+      );
+      return;
+    }
+  }
+
+  // A one-time key belongs to one explicit single-open send and requires a fragment-pinned signer.
+  // Repeatable links, unpinned links, and .pivault files use the permanent recipient key.
   async function takePrekey() {
-    const pkRes = await fetch(`/api/v1/inbox/${encodeURIComponent(pubId)}/prekey`, { cache: "no-store" });
+    if (!pinnedSignerHex) return null;
+    const pkRes = await fetch(`/api/v1/inbox/${encodeURIComponent(pubId)}/prekey`, { method: "POST", cache: "no-store" });
     if (pkRes.status === 204) return null;
+    if (pkRes.status === 429) throw new Error("Too many one-time key requests. Please wait a moment and try again.");
     if (pkRes.status !== 200) throw new Error("Could not retrieve a one-time key. Please try again.");
     const pkData = await pkRes.json();
-    const signerHex = boundSignerHex || String(pkData.signerPubHex || "").toLowerCase();
     const pub = b64ToBytes(pkData.pubkeyB64);
     const sig = b64ToBytes(pkData.sigB64);
-    if (!pkData.prekeyId || !(await verifyPrekeySignature(signerHex, pubSha256, pkData.prekeyId, pub, sig))) {
+    if (!pkData.prekeyId || !(await verifyPrekeySignature(pinnedSignerHex, pubSha256, pkData.prekeyId, pub, sig))) {
       throw new Error("Could not verify this one-time key. Nothing was sent.");
     }
     const parsedKey = await pivault2.pivault2ParsePub(pub, { cryptoEngine: engine });
@@ -957,7 +1037,11 @@ export async function mountSendTo(mount, pubId) {
   const modeHelp = el("p", { class: "caption", role: "status" });
   const setModeHelp = () => {
     modeHelp.textContent = selectedMode === "burn"
-      ? "Uses one of the recipient's single-use keys (if available) for forward secrecy. Otherwise uses their permanent key."
+      ? (pinnedSignerHex
+          ? "Uses one of the recipient's pinned single-use keys (if available) for forward secrecy. Otherwise uses their permanent key."
+          : (pinVerified
+              ? "This receiving link pins the recipient's permanent key (no one-time keys registered)."
+              : "This link has no #v. verification pin, so one-time keys are disabled. Uses the recipient's permanent key (confirm the 6 words above)."))
       : "Uses the recipient's permanent key so it can be opened on any device with their .sec file or recovery sheet.";
   };
   setModeHelp();
@@ -1022,6 +1106,10 @@ export async function mountSendTo(mount, pubId) {
     try {
       if (signChk.checked && !senderIdentity) throw new Error("Wait for the signing key to be ready and try again.");
       const sendMode = selectedMode;
+      const originalBytes = ENC.encode(noteInput.value).byteLength + files.reduce((a, f) => a + f.bytes.byteLength, 0);
+      if (sendMode !== "offline" && originalBytes > MAX_HOSTED_PLAIN_BYTES) {
+        throw new Error("Exceeds the 50 MB hosted limit (nothing was uploaded). Use Save file mode for larger files.");
+      }
       const activePrekey = sendMode === "burn" ? await takePrekey() : null;
       const targetPub = activePrekey ? activePrekey.pubBytes : pubBytes;
       const targetFp = activePrekey ? activePrekey.parsed.fingerprint : parsed.fingerprint;
@@ -1066,7 +1154,8 @@ export async function mountSendTo(mount, pubId) {
       }
 
       if (enc.sealedBytes.byteLength > MAX_HOSTED_BYTES) {
-        throw new Error("Files over 50 MB need Save file mode.");
+        enc.sealedBytes.fill(0);
+        throw new Error("Encrypted payload exceeds the 60 MiB hosted limit (nothing was uploaded). Use Save file mode instead.");
       }
       const up = await fetch("/api/v1/blobs", {
         method: "POST",

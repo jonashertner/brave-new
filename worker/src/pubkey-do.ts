@@ -4,11 +4,14 @@ const STATE_KEY = "pubkey";
 const PREKEY_IDS_KEY = "prekey_ids";
 const PREKEY_PREFIX = "prekey:";
 const SPENT_PREKEY_PREFIX = "spent_prekey:";
+const PREKEY_POP_RL_KEY = "prekey_pop_rl";
 const ORPHAN_KEY = "orphan_r2_key";
 const RETRY_ALARM_MS = 15 * 60 * 1000;
 const LOWER_HEX64_RE = /^[0-9a-f]{64}$/;
 const PREKEY_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const MAX_PREKEYS = 32;
+export const PREKEY_POP_INBOX_MINUTE_LIMIT = 8;
+const PREKEY_POP_INBOX_WINDOW_SEC = 60;
 
 function ctHexEq(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
@@ -151,6 +154,9 @@ export class VaultDropBoxDO implements DurableObject {
         if (!state.prekeyTokenSha256 || !ctHexEq(state.prekeyTokenSha256, r.tokenSha256 as string)) {
           return { status: 403, body: { ok: false, error: "Invalid prekey token" } };
         }
+        if (signerPubHex && state.prekeySignerPubHex && !ctHexEq(state.prekeySignerPubHex, signerPubHex)) {
+          return { status: 409, body: { ok: false, error: "Prekey signer key is already bound for this address" } };
+        }
         const existingIds = (await txn.get<string[]>(PREKEY_IDS_KEY)) ?? [];
         const existingSet = new Set(existingIds);
         const nextIds = [...existingIds];
@@ -164,7 +170,7 @@ export class VaultDropBoxDO implements DurableObject {
           }
         }
         await txn.put(PREKEY_IDS_KEY, nextIds);
-        if (signerPubHex && state.prekeySignerPubHex !== signerPubHex) {
+        if (signerPubHex && !state.prekeySignerPubHex) {
           await txn.put(STATE_KEY, { ...state, prekeySignerPubHex: signerPubHex });
         }
         return { status: 200, body: { ok: true, count: nextIds.length } };
@@ -172,13 +178,28 @@ export class VaultDropBoxDO implements DurableObject {
       return Response.json(outcome.body, { status: outcome.status });
     }
 
-    // Atomic pop-and-burn of ONE one-time ephemeral PQ prekey (linearizable forward secrecy)
+    // Atomic pop-and-burn of ONE one-time ephemeral PQ prekey (linearizable forward secrecy + per-inbox cap)
     if (method === "POST" && pathname === "/prekey/pop") {
       const outcome = await this.ctx.storage.transaction(async (txn) => {
         const state = await txn.get<PubkeyRecord>(STATE_KEY);
         if (!state) return { status: 404, body: { error: "Public key not found" } };
-        if (Date.now() >= state.expiresAtMs) {
+        const nowMs = Date.now();
+        if (nowMs >= state.expiresAtMs) {
           return { status: 404, body: { error: "Public key expired", expiredR2Key: state.r2Key } };
+        }
+        const nowSec = Math.floor(nowMs / 1000);
+        const bucket = Math.floor(nowSec / PREKEY_POP_INBOX_WINDOW_SEC);
+        const prevRl = await txn.get<{ bucket: number; count: number }>(PREKEY_POP_RL_KEY);
+        const used = prevRl && prevRl.bucket === bucket ? prevRl.count : 0;
+        if (used >= PREKEY_POP_INBOX_MINUTE_LIMIT) {
+          const retryAfter = Math.max(1, (bucket + 1) * PREKEY_POP_INBOX_WINDOW_SEC - nowSec);
+          return {
+            status: 429,
+            body: {
+              error: "Inbox one-time key rate limit exceeded. Please wait before retrying.",
+              retryAfter,
+            },
+          };
         }
         const ids = (await txn.get<string[]>(PREKEY_IDS_KEY)) ?? [];
         while (ids.length > 0) {
@@ -188,6 +209,7 @@ export class VaultDropBoxDO implements DurableObject {
           if (popped) {
             await txn.put(`${SPENT_PREKEY_PREFIX}${popped.prekeyId}`, 1);
             await txn.put(PREKEY_IDS_KEY, ids);
+            await txn.put(PREKEY_POP_RL_KEY, { bucket, count: used + 1 });
             return {
               status: 200,
               body: {

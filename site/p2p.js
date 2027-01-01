@@ -22,6 +22,7 @@ const ENC = new TextEncoder();
 const DEC = new TextDecoder();
 
 export const P2P_SIGNAL_INFO = "brave.new/p2p-signal/v1";
+export const P2P_ANSWER_AUTH_INFO = "brave.new/p2p-answer-auth/v1";
 export const BNE2_STREAM_MAGIC = new Uint8Array([0x42, 0x4e, 0x32, 0x53]); // "BN2S"
 export const BNE2_STREAM_HEADER_BYTES = 64;
 export const BNE2_STREAM_CHUNK_SIZE = 65536;
@@ -221,6 +222,27 @@ export function parseP2pFragment(hashStr) {
   const keyBytes = base64UrlDecode(h.slice(4));
   if (keyBytes.byteLength !== 32) throw new Error("Invalid P2P key length");
   return { mode: "p2p", keyBytes };
+}
+
+export async function deriveP2pAnswerAuth(keyBytes) {
+  if (!(keyBytes instanceof Uint8Array) || keyBytes.byteLength !== 32) {
+    throw new Error("32-byte P2P key required");
+  }
+  const hk = await crypto.subtle.importKey("raw", keyBytes, "HKDF", false, ["deriveBits"]);
+  const raw = new Uint8Array(
+    await crypto.subtle.deriveBits(
+      { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: ENC.encode(P2P_ANSWER_AUTH_INFO) },
+      hk,
+      256
+    )
+  );
+  try {
+    const token = base64UrlEncode(raw);
+    const tokenSha256 = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", ENC.encode(token))));
+    return { token, tokenSha256 };
+  } finally {
+    raw.fill(0);
+  }
 }
 
 async function deriveSignalKey(keyBytes, salt16) {
@@ -709,9 +731,13 @@ export async function startP2pSender({ $, st, note, pass, authMeta = null, onNew
       await teardown(true);
       return { ok: false, aborted: true, error: "Operation cleared before room ready." };
     }
+    const { tokenSha256: answerAuthSha256 } = await deriveP2pAnswerAuth(keyBytes);
     const res = await fetch("/api/v1/p2p", {
       method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-Brave-Answer-Auth-Sha256": answerAuthSha256,
+      },
       body: encOffer,
     });
     const body = await res.json().catch(() => ({}));
@@ -1569,11 +1595,16 @@ export async function mountP2pReceiver(mount, roomId, onNewDrop, options = {}) {
           keyBytes,
           "answer"
         );
+        const { token: answerAuth } = await deriveP2pAnswerAuth(keyBytes);
         const postRes = await fetch(`/api/v1/p2p/${encodeURIComponent(roomId)}/answer`, {
           method: "POST",
-          headers: { "Content-Type": "application/octet-stream" },
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Brave-Answer-Auth": answerAuth,
+          },
           body: encAnswer,
         });
+        if (postRes.status === 403) throw new Error("Could not authorize this direct link. Check that the full #p2p link was copied.");
         if (postRes.status === 409) throw new Error("Another device already claimed this P2P link.");
         if (!postRes.ok) throw new Error(`Could not send encrypted answer (${postRes.status})`);
 
