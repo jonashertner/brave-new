@@ -1,9 +1,9 @@
-// brave.new v2.0.3 network-first Service Worker (fresh app shell online + instant offline cache fallback + local Share Target)
+// brave.new v2.0.4 network-first Service Worker (fresh app shell online + instant offline cache fallback + local Share Target)
 // SECURITY INVARIANT:
 //   - NEVER intercepts or caches /api/*, /s/*, /to/*, /p/*, /mcp, or arbitrary non-GET requests.
 //   - Intercepts POST /_share-target and GET /_share-handoff/<token> 100% locally in RAM (ZERO network!).
 
-const CACHE = "brave-new-v2.0.3-r1";
+const CACHE = "brave-new-v2.0.4-r1";
 const PRECACHE = [
   "/",
   "/index.html",

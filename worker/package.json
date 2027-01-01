@@ -1,11 +1,11 @@
 {
   "name": "brave-new-vault",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "private": true,
   "type": "module",
   "description": "Zero-knowledge ephemeral encrypted-drop Worker and MCP relay for brave.new",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --infer-origin-from-routes=false",
     "typecheck": "tsc --noEmit",
     "types": "wrangler types",
     "build:wasm": "node ../scripts/build-wasm.mjs",
@@ -13,7 +13,7 @@
     "build:offline": "node ../scripts/build-offline-app.mjs",
     "build:cli": "node ../scripts/build-cli.mjs",
     "integrity": "node ../scripts/gen-integrity.mjs",
-    "test": "node --test test/crypto-and-qr.test.mjs test/worker.test.mjs test/cli-and-mcp.test.mjs test/hygiene.test.mjs test/receive-recovery.test.mjs ../tests/cli-offline.test.mjs ../tests/site-recovery.test.mjs ../tests/peer.test.mjs ../tests/composer.test.mjs ../tests/open-session-c1.test.mjs ../tests/pq-signed-c2.test.mjs ../tests/p2p-cancel-c3.test.mjs ../tests/cli-split-c4.test.mjs ../tests/compat-246dcc8.test.mjs ../tests/predeploy-fix14.test.mjs ../tests/bravefs-browser-interop.test.mjs ../tests/bravefs-v201-regressions.test.mjs ../tests/bravefs-v202-regressions.test.mjs ../tests/local-ai-and-files-ux.test.mjs",
+    "test": "node --test test/crypto-and-qr.test.mjs test/worker.test.mjs test/cli-and-mcp.test.mjs test/hygiene.test.mjs test/receive-recovery.test.mjs ../tests/cli-offline.test.mjs ../tests/site-recovery.test.mjs ../tests/peer.test.mjs ../tests/composer.test.mjs ../tests/open-session-c1.test.mjs ../tests/pq-signed-c2.test.mjs ../tests/p2p-cancel-c3.test.mjs ../tests/cli-split-c4.test.mjs ../tests/compat-246dcc8.test.mjs ../tests/predeploy-fix14.test.mjs ../tests/bravefs-browser-interop.test.mjs ../tests/bravefs-v201-regressions.test.mjs ../tests/bravefs-v202-regressions.test.mjs ../tests/local-ai-and-files-ux.test.mjs ../tests/v204-security-regressions.test.mjs",
     "check": "npm run build:wasm && npm run build:sri && npm run build:offline && npm run build:cli && npm run integrity && npm run typecheck && npm test"
   },
   "devDependencies": {

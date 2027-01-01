@@ -239,7 +239,7 @@ const coreSrc = fs.readFileSync(path.join(__dirname, "cli-core.mjs"), "utf8");
 
 const out = `#!/usr/bin/env node
 /**
- * brave-cli.mjs v2.0.3 (Single-File Zero-Dependency CLI + Local Server + Stdio MCP)
+ * brave-cli.mjs v2.0.4 (Single-File Zero-Dependency CLI + Local Server + Stdio MCP)
  * Pure Node.js stdlib only. Zero npm install. Zero external network calls on offline/local ops.
  */
 

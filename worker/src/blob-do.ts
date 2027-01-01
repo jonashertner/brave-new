@@ -16,6 +16,9 @@ export const BLOB_BURST_WINDOW_SEC = 600;
 export const BLOB_HOUR_LIMIT = 40;
 export const BLOB_HOUR_BYTES_LIMIT = 200 * 1024 * 1024; // 200 MiB / hour
 export const PUBKEY_HOUR_LIMIT = 10;
+export const PREKEY_POP_BURST_LIMIT = 4;
+export const PREKEY_POP_BURST_WINDOW_SEC = 600;
+export const PREKEY_POP_HOUR_LIMIT = 12;
 export const READ_MINUTE_LIMIT = 120;
 export const HOUR_WINDOW_SEC = 3600;
 export const MINUTE_WINDOW_SEC = 60;
@@ -73,11 +76,15 @@ function isValidBlobRecord(v: unknown): v is BlobRecord {
 function isValidP2pSignalRecord(v: unknown): v is P2pSignalRecord {
   if (typeof v !== "object" || v === null) return false;
   const r = v as Record<string, unknown>;
+  const authOk =
+    r.answerAuthSha256 === undefined ||
+    (typeof r.answerAuthSha256 === "string" && LOWER_HEX64_RE.test(r.answerAuthSha256));
   return (
     typeof r.id === "string" &&
     P2P_ID_RE.test(r.id) &&
     typeof r.tokenSha256 === "string" &&
     LOWER_HEX64_RE.test(r.tokenSha256) &&
+    authOk &&
     typeof r.offerB64 === "string" &&
     r.offerB64.length >= 36 &&
     r.offerB64.length <= P2P_MAX_B64_LEN &&
@@ -329,6 +336,10 @@ export class VaultBlobDO implements DurableObject {
         typeof body === "object" && body !== null && typeof (body as Record<string, unknown>).answerB64 === "string"
           ? ((body as Record<string, unknown>).answerB64 as string)
           : "";
+      const answerAuthSha256 =
+        typeof body === "object" && body !== null && typeof (body as Record<string, unknown>).answerAuthSha256 === "string"
+          ? ((body as Record<string, unknown>).answerAuthSha256 as string).toLowerCase()
+          : "";
       if (answerB64.length < 36 || answerB64.length > P2P_MAX_B64_LEN) {
         return Response.json({ ok: false, error: "Invalid encrypted answer payload" }, { status: 400 });
       }
@@ -341,6 +352,11 @@ export class VaultBlobDO implements DurableObject {
           await txn.delete(P2P_KEY);
           await txn.deleteAlarm();
           return { status: 404, body: { ok: false, error: "Not found" } };
+        }
+        if (state.answerAuthSha256) {
+          if (!LOWER_HEX64_RE.test(answerAuthSha256) || !ctHexEq(state.answerAuthSha256, answerAuthSha256)) {
+            return { status: 403, body: { ok: false, error: "Invalid or missing P2P answer capability" } };
+          }
         }
         if (state.answerB64 !== null) {
           return { status: 409, body: { ok: false, error: "Answer already submitted" } };
@@ -501,6 +517,9 @@ interface QuotaState {
   hourBlobCount: number;
   hourBlobBytes: number;
   hourPubkeyCount: number;
+  prekeyBurstBucket?: number;
+  prekeyBurstCount?: number;
+  prekeyHourCount?: number;
   minBucket: number;
   minReadCount: number;
   lastActiveMs: number;
@@ -535,7 +554,7 @@ export class VaultQuotaDO implements DurableObject {
       count?: unknown;
     };
     const scope = req.scope;
-    if (scope !== "blob" && scope !== "pubkey" && scope !== "read") {
+    if (scope !== "blob" && scope !== "pubkey" && scope !== "read" && scope !== "prekey_pop") {
       return Response.json({ error: "Invalid quota scope" }, { status: 400 });
     }
     const bytes =
@@ -551,6 +570,7 @@ export class VaultQuotaDO implements DurableObject {
       const curMin = Math.floor(nowSec / MINUTE_WINDOW_SEC);
 
       const prev = await txn.get<QuotaState>(QUOTA_KEY);
+      const curPrekeyBurst = Math.floor(nowSec / PREKEY_POP_BURST_WINDOW_SEC);
       const st: QuotaState = {
         burstBucket: curBurst,
         burstCount: prev && prev.burstBucket === curBurst ? prev.burstCount : 0,
@@ -558,12 +578,16 @@ export class VaultQuotaDO implements DurableObject {
         hourBlobCount: prev && prev.hourBucket === curHour ? prev.hourBlobCount : 0,
         hourBlobBytes: prev && prev.hourBucket === curHour ? prev.hourBlobBytes : 0,
         hourPubkeyCount: prev && prev.hourBucket === curHour ? prev.hourPubkeyCount : 0,
+        prekeyBurstBucket: curPrekeyBurst,
+        prekeyBurstCount: prev && prev.prekeyBurstBucket === curPrekeyBurst ? (prev.prekeyBurstCount ?? 0) : 0,
+        prekeyHourCount: prev && prev.hourBucket === curHour ? (prev.prekeyHourCount ?? 0) : 0,
         minBucket: curMin,
         minReadCount: prev && prev.minBucket === curMin ? prev.minReadCount : 0,
         lastActiveMs: nowMs,
       };
 
       const burstReset = (curBurst + 1) * BLOB_BURST_WINDOW_SEC;
+      const prekeyBurstReset = (curPrekeyBurst + 1) * PREKEY_POP_BURST_WINDOW_SEC;
       const hourReset = (curHour + 1) * HOUR_WINDOW_SEC;
       const minReset = (curMin + 1) * MINUTE_WINDOW_SEC;
 
@@ -639,6 +663,44 @@ export class VaultQuotaDO implements DurableObject {
           remaining: Math.max(0, PUBKEY_HOUR_LIMIT - st.hourPubkeyCount),
           resetSec: hourReset,
         };
+      }
+
+      if (scope === "prekey_pop") {
+        const denials: QuotaCheckResult[] = [];
+        if ((st.prekeyBurstCount ?? 0) + count > PREKEY_POP_BURST_LIMIT) {
+          denials.push({
+            allowed: false,
+            limit: PREKEY_POP_BURST_LIMIT,
+            remaining: 0,
+            resetSec: prekeyBurstReset,
+            retryAfter: Math.max(1, prekeyBurstReset - nowSec),
+            reason: "One-time key burst rate limit exceeded (max 4 per 10 minutes).",
+          });
+        }
+        if ((st.prekeyHourCount ?? 0) + count > PREKEY_POP_HOUR_LIMIT) {
+          denials.push({
+            allowed: false,
+            limit: PREKEY_POP_HOUR_LIMIT,
+            remaining: 0,
+            resetSec: hourReset,
+            retryAfter: Math.max(1, hourReset - nowSec),
+            reason: "Hourly one-time key limit exceeded (max 12 per hour).",
+          });
+        }
+        if (denials.length > 0) {
+          denials.sort((a, b) => (b.retryAfter ?? 0) - (a.retryAfter ?? 0));
+          return denials[0]!;
+        }
+        st.prekeyBurstCount = (st.prekeyBurstCount ?? 0) + count;
+        st.prekeyHourCount = (st.prekeyHourCount ?? 0) + count;
+        await txn.put(QUOTA_KEY, st);
+        await txn.setAlarm(nowMs + QUOTA_IDLE_TTL_MS + 60_000);
+        const burstRem = Math.max(0, PREKEY_POP_BURST_LIMIT - st.prekeyBurstCount);
+        const hourRem = Math.max(0, PREKEY_POP_HOUR_LIMIT - st.prekeyHourCount);
+        if (burstRem <= hourRem) {
+          return { allowed: true, limit: PREKEY_POP_BURST_LIMIT, remaining: burstRem, resetSec: prekeyBurstReset };
+        }
+        return { allowed: true, limit: PREKEY_POP_HOUR_LIMIT, remaining: hourRem, resetSec: hourReset };
       }
 
       // scope === "read" (meta, claim, delete, pubkey get, /mcp, health)

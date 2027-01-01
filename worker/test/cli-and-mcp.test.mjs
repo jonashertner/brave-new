@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import nodeCrypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -638,10 +639,13 @@ test("brave-cli.mjs verify-release: OOB DNSSEC DoH, split-view detection, GitHub
     assert.equal(splitRes.report.ok, false);
     assert.match(splitRes.report.mismatches.join(" "), /Split-view DNS mismatch/);
 
-    // 3. Local server mirrors zero-knowledge /api/v1/p2p signaling + /p/<id> SPA route
+    // 3. Local server mirrors zero-knowledge /api/v1/p2p signaling + answerAuth + /p/<id> SPA route
     const encOffer = new Uint8Array(96).fill(0xab);
     const encAns = new Uint8Array(80).fill(0xcd);
-    const pCreate = await fetch(`${base}/api/v1/p2p`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: encOffer });
+    const answerAuth = "local_p2p_answer_cap_token_123456";
+    const answerAuthSha = nodeCrypto.createHash("sha256").update(answerAuth, "utf8").digest("hex");
+    assert.equal((await fetch(`${base}/api/v1/p2p`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: encOffer })).status, 400);
+    const pCreate = await fetch(`${base}/api/v1/p2p`, { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Brave-Answer-Auth-Sha256": answerAuthSha }, body: encOffer });
     assert.equal(pCreate.status, 201);
     const { id: pId, token: pTok } = await pCreate.json();
     assert.match(pId, /^p2p_[0-9a-f]{32}$/);
@@ -653,8 +657,9 @@ test("brave-cli.mjs verify-release: OOB DNSSEC DoH, split-view detection, GitHub
     assert.deepEqual(new Uint8Array(await pOff.arrayBuffer()), encOffer);
     assert.equal((await fetch(`${base}/api/v1/p2p/${pId}/answer`, { headers: { "X-Brave-Token": "wrong" } })).status, 403);
     assert.equal((await fetch(`${base}/api/v1/p2p/${pId}/answer`, { headers: { "X-Brave-Token": pTok } })).status, 204);
-    assert.equal((await fetch(`${base}/api/v1/p2p/${pId}/answer`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: encAns })).status, 200);
-    assert.equal((await fetch(`${base}/api/v1/p2p/${pId}/answer`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: encAns })).status, 409);
+    assert.equal((await fetch(`${base}/api/v1/p2p/${pId}/answer`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: encAns })).status, 403);
+    assert.equal((await fetch(`${base}/api/v1/p2p/${pId}/answer`, { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Brave-Answer-Auth": answerAuth }, body: encAns })).status, 200);
+    assert.equal((await fetch(`${base}/api/v1/p2p/${pId}/answer`, { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Brave-Answer-Auth": answerAuth }, body: encAns })).status, 409);
     const pPoll = await fetch(`${base}/api/v1/p2p/${pId}/answer`, { headers: { "X-Brave-Token": pTok } });
     assert.equal(pPoll.status, 200);
     assert.equal(pPoll.headers.get("x-brave-burned"), "true");
@@ -698,7 +703,8 @@ test("Zero-knowledge stdio MCP seal_to_recipient (one-time PQ prekey + filePath 
     });
     assert.equal(pubUp.status, 201);
     const { id: inboxId, pubSha256, prekeyToken } = await pubUp.json();
-    const receiveUrl = `${base}/to/${inboxId}`;
+    const pinB64 = nodeCrypto.createHash("sha256").update(`BRAVE-RECV-PIN-V1:${pubSha256}:${signerPubHex}`, "utf8").digest("base64url");
+    const receiveUrl = `${base}/to/${inboxId}#v.${pinB64}`;
 
     const otKp = await pivault2.pivault2KeyGen({ suiteBitmap: 0x002f, cryptoEngine: engine });
     const prekeyId = "otpk_test_123456";

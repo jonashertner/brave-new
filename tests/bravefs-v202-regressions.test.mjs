@@ -450,10 +450,11 @@ test("HIGH-6, HIGH-7, HIGH-9, MEDIUM-5, LOW-3 & LOW-5: Worker DO lifecycle, 503 
       }),
     });
     assert.equal((await upPrekeys()).status, 200);
-    assert.equal((await call(`/api/v1/inbox/${pkJson.id}/prekey`)).status, 200);
-    assert.equal((await call(`/api/v1/inbox/${pkJson.id}/prekey`)).status, 204);
+    assert.equal((await call(`/api/v1/inbox/${pkJson.id}/prekey`)).status, 405, "GET /prekey must return 405");
+    assert.equal((await call(`/api/v1/inbox/${pkJson.id}/prekey`, { method: "POST" })).status, 200);
+    assert.equal((await call(`/api/v1/inbox/${pkJson.id}/prekey`, { method: "POST" })).status, 204);
     assert.equal((await upPrekeys()).status, 200);
-    assert.equal((await call(`/api/v1/inbox/${pkJson.id}/prekey`)).status, 204, "W5: spent prekey must never be re-issued on retry");
+    assert.equal((await call(`/api/v1/inbox/${pkJson.id}/prekey`, { method: "POST" })).status, 204, "W5: spent prekey must never be re-issued on retry");
     primary.secFile.fill(0);
     oneTime.secFile.fill(0);
 
@@ -553,9 +554,10 @@ test("HIGH-6 (local), MEDIUM-7, LOW-4 & LOW-5: local CAS 413 + If-Match, WebDAV 
     });
     assert.equal((await (await upPk()).json()).count, 1);
     assert.equal((await (await upPk()).json()).count, 1);
-    assert.equal((await fetch(`${base}/api/v1/inbox/${pk.id}/prekey`)).status, 200);
+    assert.equal((await fetch(`${base}/api/v1/inbox/${pk.id}/prekey`)).status, 405);
+    assert.equal((await fetch(`${base}/api/v1/inbox/${pk.id}/prekey`, { method: "POST" })).status, 200);
     assert.equal((await (await upPk()).json()).count, 0);
-    assert.equal((await fetch(`${base}/api/v1/inbox/${pk.id}/prekey`)).status, 204);
+    assert.equal((await fetch(`${base}/api/v1/inbox/${pk.id}/prekey`, { method: "POST" })).status, 204);
     primary.secFile.fill(0);
     ot.secFile.fill(0);
 
@@ -696,7 +698,7 @@ test("MEDIUM-1, MEDIUM-4, MEDIUM-8, MEDIUM-9, LOW-1, LOW-2, LOW-6 & LOW-7: Shami
   assert.ok(svg.includes("&quot;"));
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "supply-chain/RELEASE-MANIFEST.json"), "utf8"));
   assert.match(manifest.releaseSeal, /^SEAL #[0-9A-F]{4}·[0-9A-F]{4}$/);
-  assert.equal(manifest.release, "2.0.3");
+  assert.equal(manifest.release, "2.0.4");
 
   // LOW-2: spec documents BRAVEFS-SEED-V1E- identically in both locations
   const specA = fs.readFileSync(path.join(ROOT, "spec/BRAVEFS-SPEC.md"), "utf8");

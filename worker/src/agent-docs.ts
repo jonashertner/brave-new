@@ -7,7 +7,7 @@
  * browser or via `node brave-cli.mjs mcp` (stdio).
  */
 
-export const VERSION = "2.0.3";
+export const VERSION = "2.0.4";
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 const MAX_MCP_BODY_BYTES = 65536;
 const ID_RE = /^[A-Za-z0-9_-]{12,64}$/;
@@ -384,8 +384,10 @@ export function buildCapabilityCard(origin: string): Record<string, unknown> {
         oneTimePrekeys: {
           uploadEndpoint: `${origin}/api/v1/inbox/{id}/prekeys`,
           popEndpoint: `${origin}/api/v1/inbox/{id}/prekey`,
+          popMethod: "POST",
+          pinScheme: "URL #v.<base64url(SHA-256('BRAVE-RECV-PIN-V1:' || pubSha256 || ':' || signerPubHex))>",
           maxPoolSize: 32,
-          forwardSecrecy: "Atomic pop-and-burn on the recipient inbox; sender falls back to static key on 204",
+          forwardSecrecy: "Atomic POST pop-and-burn verified against #v. fragment-pinned signer; unpinned links fall back to static key",
         },
         senderReceipts: [
           "PIVAULT-RECEIPT-V2 (Ed25519 + NIST FIPS 205 SLH-DSA-SHAKE-256f pure hash-based PQ hybrid)",
@@ -411,6 +413,9 @@ export function buildCapabilityCard(origin: string): Record<string, unknown> {
       maxPlaintextBytes: 52428800,
       maxWireBytes: 62914560,
       pubkeyPerHour: 10,
+      prekeyPopBurstPer10Min: 4,
+      prekeyPopPerHour: 12,
+      prekeyPopPerInboxPerMin: 8,
       readPerMinute: 120,
       maxDownloadsTimed: 50,
     },
@@ -743,10 +748,14 @@ export function buildOpenApiSpec(origin: string): Record<string, unknown> {
       "/api/v1/p2p": {
         post: {
           operationId: "createP2pRoom",
-          summary: "Store client-encrypted WebRTC SDP+ICE offer (<= 32 KiB, 10-min TTL, burn-on-handshake)",
+          summary: "Store client-encrypted WebRTC SDP+ICE offer (<= 32 KiB, 10-min TTL, burn-on-handshake, requires X-Brave-Answer-Auth-Sha256)",
+          parameters: [
+            { name: "X-Brave-Answer-Auth-Sha256", in: "header", required: true, schema: { type: "string", pattern: "^[0-9a-f]{64}$" } },
+          ],
           requestBody: { required: true, content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } },
           responses: {
             "201": { description: "Encrypted signaling room created" },
+            "400": { description: "Missing or invalid X-Brave-Answer-Auth-Sha256 or signal payload" },
             "413": { description: "Signal exceeds 32 KiB limit" },
           },
         },
@@ -762,9 +771,12 @@ export function buildOpenApiSpec(origin: string): Record<string, unknown> {
       "/api/v1/p2p/{id}/answer": {
         post: {
           operationId: "postP2pAnswer",
-          summary: "Submit opaque encrypted SDP+ICE answer (rejects second answer with 409)",
-          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
-          responses: { "200": { description: "Answer accepted" }, "409": { description: "Answer already submitted" } },
+          summary: "Submit opaque encrypted SDP+ICE answer authorized by X-Brave-Answer-Auth (rejects invalid capability with 403 and second answer with 409)",
+          parameters: [
+            { name: "id", in: "path", required: true, schema: { type: "string" } },
+            { name: "X-Brave-Answer-Auth", in: "header", required: true, schema: { type: "string" } },
+          ],
+          responses: { "200": { description: "Answer accepted" }, "403": { description: "Invalid or missing answer capability" }, "409": { description: "Answer already submitted" } },
         },
         get: {
           operationId: "pollP2pAnswer",
