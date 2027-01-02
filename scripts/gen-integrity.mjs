@@ -83,6 +83,7 @@ function computeSri(rel) {
 }
 
 // Stamp exact Subresource Integrity (SRI) attributes onto /styles.css and /app.js in site/index.html
+// and keep Early Hints Link preload headers in sync with styles.css SRI.
 function syncIndexSri() {
   const idxPath = path.join(SITE_DIR, "index.html");
   let html = fs.readFileSync(idxPath, "utf8");
@@ -97,6 +98,20 @@ function syncIndexSri() {
     `<script type="module" src="/app.js" integrity="${appSri}"></script>`
   );
   fs.writeFileSync(idxPath, html, "utf8");
+
+  const preloadTargets = [
+    path.join(SITE_DIR, "_headers"),
+    path.join(ROOT, "worker", "src", "index.ts"),
+    path.join(ROOT, "scripts", "cli-core.mjs"),
+  ];
+  const preloadRe = /<\/styles\.css>; rel=preload; as=style(?:; integrity="[^"]*")?/g;
+  const preloadReplacement = `</styles.css>; rel=preload; as=style; integrity="${cssSri}"`;
+  for (const target of preloadTargets) {
+    if (!fs.existsSync(target)) continue;
+    const prev = fs.readFileSync(target, "utf8");
+    const next = prev.replace(preloadRe, preloadReplacement);
+    if (next !== prev) fs.writeFileSync(target, next, "utf8");
+  }
   return { cssSri, appSri };
 }
 

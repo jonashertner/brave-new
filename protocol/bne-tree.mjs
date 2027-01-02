@@ -2738,7 +2738,7 @@ export async function rotateSubtreeKeys(store, vaultKey, subtreePath = "/", opts
 /**
  * Adds a local file OR recursive directory tree into the vault in ONE atomic signed snapshot.
  */
-export async function addLocalPath(store, vaultKey, localPath, vaultTargetPath, opts = {}) {
+function collectLocalPathMutations(localPath, vaultTargetPath) {
   if (typeof localPath !== "string" || !localPath || localPath.includes("\0")) {
     throw new Error("Invalid local path");
   }
@@ -2755,6 +2755,9 @@ export async function addLocalPath(store, vaultKey, localPath, vaultTargetPath, 
   }
   const realRoot = fs.realpathSync(fullLocal);
   const mutations = [];
+  let filesAdded = 0;
+  let dirsAdded = 0;
+  let totalBytes = 0;
 
   if (st.isFile()) {
     const rawTo = String(vaultTargetPath || "").trim();
@@ -2775,9 +2778,14 @@ export async function addLocalPath(store, vaultKey, localPath, vaultTargetPath, 
       bytes: fileBuf,
       mtime: Math.floor(st.mtimeMs),
     });
+    filesAdded += 1;
+    totalBytes += fileBuf.byteLength;
   } else if (st.isDirectory()) {
     const baseDst = normalizeVaultPath(vaultTargetPath || "/" + path.basename(fullLocal));
-    if (baseDst !== "/") mutations.push({ op: "mkdir", path: baseDst });
+    if (baseDst !== "/") {
+      mutations.push({ op: "mkdir", path: baseDst });
+      dirsAdded += 1;
+    }
     const walkLocal = (dirFs, dirVault) => {
       const entries = fs.readdirSync(dirFs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
       for (const ent of entries) {
@@ -2793,6 +2801,7 @@ export async function addLocalPath(store, vaultKey, localPath, vaultTargetPath, 
         const childVault = joinVaultPath(dirVault, ent.name);
         if (lst.isDirectory()) {
           mutations.push({ op: "mkdir", path: childVault });
+          dirsAdded += 1;
           walkLocal(childFs, childVault);
         } else if (lst.isFile()) {
           const fd = fs.openSync(childFs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
@@ -2808,6 +2817,8 @@ export async function addLocalPath(store, vaultKey, localPath, vaultTargetPath, 
             bytes: fileBuf,
             mtime: Math.floor(lst.mtimeMs),
           });
+          filesAdded += 1;
+          totalBytes += fileBuf.byteLength;
         }
       }
     };
@@ -2816,10 +2827,65 @@ export async function addLocalPath(store, vaultKey, localPath, vaultTargetPath, 
     throw new Error(`Unsupported local file type: ${localPath}`);
   }
 
-  return commitVaultMutations(store, vaultKey, mutations, {
+  return { fullLocal, mutations, filesAdded, dirsAdded, totalBytes };
+}
+
+export async function addLocalPath(store, vaultKey, localPath, vaultTargetPath, opts = {}) {
+  const collected = collectLocalPathMutations(localPath, vaultTargetPath);
+  const res = await commitVaultMutations(store, vaultKey, collected.mutations, {
     ...opts,
-    authorNote: opts.authorNote || `Add ${path.basename(fullLocal)}`,
+    authorNote: opts.authorNote || `Add ${path.basename(collected.fullLocal)}`,
   });
+  return {
+    ...res,
+    filesAdded: collected.filesAdded,
+    dirsAdded: collected.dirsAdded,
+    totalBytes: collected.totalBytes,
+  };
+}
+
+export async function addLocalPaths(store, vaultKey, localPaths, targetDir = "/", opts = {}) {
+  if (!Array.isArray(localPaths) || localPaths.length === 0) {
+    throw new Error("Provide at least one local path to add");
+  }
+  const baseDir = normalizeVaultPath(targetDir || "/");
+  const mutations = [];
+  if (baseDir !== "/") {
+    mutations.push({ op: "mkdir", path: baseDir });
+  }
+  const seenTargets = new Set();
+  let filesAdded = 0;
+  let dirsAdded = 0;
+  let totalBytes = 0;
+
+  for (const rawPath of localPaths) {
+    if (typeof rawPath !== "string" || !rawPath || rawPath.includes("\0")) {
+      throw new Error("Invalid local path");
+    }
+    const baseName = path.basename(path.resolve(rawPath));
+    assertVaultSegment(baseName);
+    const dstPath = joinVaultPath(baseDir, baseName);
+    if (seenTargets.has(dstPath)) {
+      throw new Error(`Duplicate destination path in batch add: ${dstPath}`);
+    }
+    seenTargets.add(dstPath);
+    const collected = collectLocalPathMutations(rawPath, dstPath);
+    mutations.push(...collected.mutations);
+    filesAdded += collected.filesAdded;
+    dirsAdded += collected.dirsAdded;
+    totalBytes += collected.totalBytes;
+  }
+
+  const res = await commitVaultMutations(store, vaultKey, mutations, {
+    ...opts,
+    authorNote: opts.authorNote || `Add ${localPaths.length} items (${filesAdded} file${filesAdded === 1 ? "" : "s"})`,
+  });
+  return {
+    ...res,
+    filesAdded,
+    dirsAdded,
+    totalBytes,
+  };
 }
 
 // ===========================================================================

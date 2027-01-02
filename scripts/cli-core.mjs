@@ -11,7 +11,7 @@
  *   5. mcp         Local zero-knowledge stdio MCP JSON-RPC 2.0 server (7 local crypto tools)
  */
 
-const VERSION = "2.0.4";
+const VERSION = "2.0.5";
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 const DEFAULT_SERVER = "https://brave.new";
 const ENC = new TextEncoder();
@@ -62,7 +62,7 @@ const STRICT_CSP =
 
 const DISCOVERY_LINK =
   '</api/openapi.json>; rel="service-desc", </llms.txt>; rel="describedby", </.well-known/agent.json>; rel="https://a2a-protocol.org/rel/agent-card"';
-const EARLY_HINTS_LINK = `</styles.css>; rel=preload; as=style, </art-seeds.avif>; rel=preload; as=image, ${DISCOVERY_LINK}`;
+const EARLY_HINTS_LINK = `</styles.css>; rel=preload; as=style; integrity="sha256-NxW2h0T9fuUKuTvQtbdXtW2YxXM6/xzwQxRRHIDSPX0=", </art-seeds.avif>; rel=preload; as=image, ${DISCOVERY_LINK}`;
 
 const INFRA_DOCS = {
   "/spec/bne2": { rel: "_docs/BNE2-SPEC.md", ct: "text/markdown; charset=utf-8" },
@@ -1004,7 +1004,27 @@ async function opInspectEnvelope({ target, server = DEFAULT_SERVER }) {
   return { ...meta, sealCode: formatSealCode(meta.ciphertextSha256) };
 }
 
-async function opPqKeygen({ outSecPath = null, outPubPath = null, passphrase = "", kdf = "argon2id", argon2Profile = 1, suite = "5fam", label = "", publish = false, server = DEFAULT_SERVER }) {
+async function opPqKeygen({ outSecPath = null, outPubPath = null, prekeysOutPath = null, prekeyCount = null, passphrase = "", kdf = "argon2id", argon2Profile = 1, suite = "5fam", label = "", publish = false, server = DEFAULT_SERVER }) {
+  if (prekeysOutPath && !publish) {
+    throw new CliError("--prekeys-out requires --publish", 2);
+  }
+  if (prekeyCount !== null && prekeyCount !== undefined && !prekeysOutPath) {
+    throw new CliError("--prekeys requires --prekeys-out <file.json>", 2);
+  }
+  const resolvedPrekeyCount = prekeysOutPath ? (prekeyCount === null || prekeyCount === undefined ? 32 : Number(prekeyCount)) : 0;
+  if (prekeysOutPath && (!Number.isSafeInteger(resolvedPrekeyCount) || resolvedPrekeyCount < 1 || resolvedPrekeyCount > 32)) {
+    throw new CliError("--prekeys must be an integer between 1 and 32", 2);
+  }
+
+  const destinations = [outSecPath, outPubPath, prekeysOutPath].filter(Boolean).map((p) => path.resolve(p));
+  const canonDestinations = destinations.map((p) => canonicalPath(p));
+  if (new Set(canonDestinations).size !== destinations.length || destinations.some((p) => fs.existsSync(p))) {
+    throw new CliError("Choose distinct, unused paths for the recipient keys", 2);
+  }
+  for (const dest of destinations) {
+    validateWritableParent(dest);
+  }
+
   const is5Fam = suite === "5fam" || suite === "sovereign" || suite === "0x002f";
   const is3Fam = suite === "3fam" || suite === "0x0007";
   const suiteBitmap = is5Fam
@@ -1019,22 +1039,9 @@ async function opPqKeygen({ outSecPath = null, outPubPath = null, passphrase = "
     : new Uint8Array(kp.secFile);
   kp.secFile.fill(0);
 
-  const destinations = [outSecPath, outPubPath].filter(Boolean).map((p) => path.resolve(p));
-  const canonDestinations = destinations.map((p) => canonicalPath(p));
-  if (new Set(canonDestinations).size !== destinations.length || destinations.some((p) => fs.existsSync(p))) {
-    secBytes.fill(0);
-    throw new CliError("Choose distinct, unused paths for the recipient keys", 2);
-  }
-  for (const dest of destinations) {
-    try {
-      validateWritableParent(dest);
-    } catch (e) {
-      secBytes.fill(0);
-      throw e;
-    }
-  }
   let savedSec = null;
   let savedPub = null;
+  let savedPrekeys = null;
   try {
     if (outSecPath) {
       savedSec = path.resolve(outSecPath);
@@ -1057,13 +1064,21 @@ async function opPqKeygen({ outSecPath = null, outPubPath = null, passphrase = "
   let receiveUrl = null;
   let pubId = null;
   let prekeyToken = null;
+  let prekeysUploaded = 0;
+  let signerPubHex = "";
   if (publish) {
     const base = normalizeServer(server);
+    let signerKp = null;
+    if (prekeysOutPath) {
+      signerKp = await crypto.webcrypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+      signerPubHex = Buffer.from(await crypto.webcrypto.subtle.exportKey("raw", signerKp.publicKey)).toString("hex");
+    }
     const res = await fetch(`${base}/api/v1/pubkeys`, {
       method: "POST",
       headers: {
         "Content-Type": "application/octet-stream",
         ...encodeLabelHeaders(label),
+        ...(signerPubHex ? { "X-Brave-Prekey-Signer": signerPubHex } : {}),
       },
       body: kp.pubFile,
     });
@@ -1072,8 +1087,64 @@ async function opPqKeygen({ outSecPath = null, outPubPath = null, passphrase = "
     if (!res.ok || !body.id) throw new CliError(body.error || `Failed to publish public key (${res.status})`, res.status >= 500 ? 5 : 2);
     pubId = body.id;
     prekeyToken = body.prekeyToken || null;
-    const pubSha256 = sha256Hex(kp.pubFile);
-    const pinB64 = computeRecvPinB64Url(pubSha256, "");
+    const pubSha256 = (body.pubSha256 || sha256Hex(kp.pubFile)).toLowerCase();
+
+    if (prekeysOutPath) {
+      if (!prekeyToken) {
+        throw new CliError("Server did not return a one-time prekey upload token", 5);
+      }
+      const uploadItems = [];
+      const localSecrets = {};
+      for (let i = 0; i < resolvedPrekeyCount; i++) {
+        const seed = new Uint8Array(crypto.randomBytes(32));
+        try {
+          const pkKp = await PIVAULT2.pivault2KeyGenFromSeed(seed, { suiteBitmap, cryptoEngine: ENGINE });
+          pkKp.secFile.fill(0);
+          const prekeyId = BNE2.base64UrlEncode(new Uint8Array(crypto.randomBytes(12)));
+          const prefix = ENC.encode(`BRAVE-PREKEY-V1:${pubSha256}:${prekeyId}:`);
+          const transcript = new Uint8Array(prefix.byteLength + pkKp.pubFile.byteLength);
+          transcript.set(prefix, 0);
+          transcript.set(pkKp.pubFile, prefix.byteLength);
+          const sigBytes = new Uint8Array(await crypto.webcrypto.subtle.sign("Ed25519", signerKp.privateKey, transcript));
+          uploadItems.push({
+            prekeyId,
+            pubkeyB64: Buffer.from(pkKp.pubFile).toString("base64"),
+            sigB64: Buffer.from(sigBytes).toString("base64"),
+          });
+          localSecrets[prekeyId] = {
+            seedB64: Buffer.from(seed).toString("base64"),
+            suiteBitmap,
+          };
+        } finally {
+          seed.fill(0);
+        }
+      }
+      signerKp = null;
+      const pkRes = await fetch(`${base}/api/v1/inbox/${encodeURIComponent(body.id)}/prekeys`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Brave-Prekey-Token": prekeyToken,
+        },
+        body: JSON.stringify({ signerPubHex, prekeys: uploadItems }),
+      });
+      const pkBody = await pkRes.json().catch(() => ({}));
+      if (pkRes.status === 429) throw new CliError(pkBody.error || "Rate limit exceeded while uploading prekeys (429)", 5);
+      if (!pkRes.ok || !pkBody.ok) {
+        throw new CliError(pkBody.error || `Failed to upload one-time prekeys (${pkRes.status})`, pkRes.status >= 500 ? 5 : 2);
+      }
+      prekeysUploaded = Number(pkBody.count) || uploadItems.length;
+      savedPrekeys = path.resolve(prekeysOutPath);
+      fs.mkdirSync(path.dirname(savedPrekeys), { recursive: true });
+      const record = {
+        inboxId: body.id,
+        createdAt: new Date().toISOString(),
+        keys: localSecrets,
+      };
+      writeNewFile(savedPrekeys, JSON.stringify(record, null, 2) + "\n");
+    }
+
+    const pinB64 = computeRecvPinB64Url(pubSha256, signerPubHex);
     receiveUrl = `${base}/to/${body.id}#v.${pinB64}`;
   }
 
@@ -1084,6 +1155,9 @@ async function opPqKeygen({ outSecPath = null, outPubPath = null, passphrase = "
     paperKey: kp.paperKeyLine,
     secPath: savedSec,
     pubPath: savedPub,
+    prekeysPath: savedPrekeys,
+    prekeysUploaded,
+    ...(signerPubHex ? { prekeySignerPubHex: signerPubHex } : {}),
     pubId,
     prekeyToken,
     receiveUrl,
@@ -1269,6 +1343,43 @@ async function opPqSeal({ recipient, note = "", filePaths = [], passphrase = "",
   }
 }
 
+function tryParsePrekeysBackupJson(rawBytes) {
+  if (!(rawBytes instanceof Uint8Array) || rawBytes.byteLength < 10) return null;
+  let i = 0;
+  while (i < rawBytes.byteLength && (rawBytes[i] === 0x20 || rawBytes[i] === 0x09 || rawBytes[i] === 0x0a || rawBytes[i] === 0x0d)) i++;
+  if (i >= rawBytes.byteLength || rawBytes[i] !== 0x7b) return null; // '{'
+  try {
+    const parsed = JSON.parse(DEC.decode(rawBytes));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.keys && typeof parsed.keys === "object" && !Array.isArray(parsed.keys)) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+async function materializePrekeyBackupEntry(entry) {
+  if (typeof entry === "string") {
+    const secBytes = new Uint8Array(Buffer.from(entry.replace(/\s+/g, ""), "base64"));
+    if (secBytes.byteLength < 1000) throw new CliError("Invalid one-time key entry in prekeys backup. Nothing was claimed.", 2);
+    return secBytes;
+  }
+  if (entry && typeof entry === "object" && typeof entry.seedB64 === "string") {
+    const seed = new Uint8Array(Buffer.from(entry.seedB64.replace(/\s+/g, ""), "base64"));
+    if (seed.byteLength !== 32) {
+      seed.fill(0);
+      throw new CliError("Invalid one-time key seed length in prekeys backup. Nothing was claimed.", 2);
+    }
+    try {
+      const suiteBitmap = Number(entry.suiteBitmap) || PIVAULT2.PIVAULT2_CONSTANTS.BITMAP_V2_5FAM_ONLINE;
+      const kp = await PIVAULT2.pivault2KeyGenFromSeed(seed, { suiteBitmap, cryptoEngine: ENGINE });
+      return kp.secFile;
+    } finally {
+      seed.fill(0);
+    }
+  }
+  throw new CliError("Invalid one-time key entry in prekeys backup. Nothing was claimed.", 2);
+}
+
 async function opPqOpen({ target, secPath = null, paperKey = null, secPassphrase = "", pskPassphrase = "", expectSigner = "", outDir = null, writeNoteToPath = null, noEcho = false, stageDir = null }) {
   const { absNote } = validateOutputDestinations({ outDir, writeNoteToPath, noEcho });
   const reserved = new Set(absNote ? [absNote] : []);
@@ -1276,10 +1387,13 @@ async function opPqOpen({ target, secPath = null, paperKey = null, secPassphrase
   const id = u && extractId(u.pathname, "s");
   if (u && !id) throw new CliError("URL must contain /s/<id>", 2);
   if (u && u.hash && !/^#pq(?:\.[A-Za-z0-9_-]{8,64})?$/.test(u.hash)) throw new CliError("Expected a receiving link ending in #pq or #pq.<id>", 2);
-  if (u?.hash.startsWith("#pq.") && (!secPath || !fs.existsSync(path.resolve(secPath)))) {
-    throw new CliError("Provide the matching one-time private key file or use the receiving browser with its backup. Nothing was claimed.", 2);
+  const prekeyMatch = u?.hash ? /^#pq\.([A-Za-z0-9_-]{8,64})$/.exec(u.hash) : null;
+  const targetPrekeyId = prekeyMatch ? prekeyMatch[1] : null;
+  if (targetPrekeyId && (!secPath || !fs.existsSync(path.resolve(secPath)))) {
+    throw new CliError("Provide the matching one-time prekeys backup (.json) or one-time .sec file via --key. Nothing was claimed.", 2);
   }
   let secBytes;
+  let preloadedLocalCt = null;
   if (paperKey) {
     const parsed = await PIVAULT2.pivault2ParseSeedPaperKey(paperKey, { cryptoEngine: ENGINE });
     if (!parsed.ok || !parsed.secBytes) throw new CliError(parsed.errors?.[0] || "Invalid recovery seed", 2);
@@ -1293,12 +1407,50 @@ async function opPqOpen({ target, secPath = null, paperKey = null, secPassphrase
       secBytes = parsed.secBytes;
     } else {
       const rawSec = new Uint8Array(fs.readFileSync(path.resolve(secPath)));
-      secBytes = PIVAULT2.isAnyWrappedSec(rawSec)
-        ? (await PIVAULT2.unwrapSecV2(rawSec, secPassphrase, { cryptoEngine: ENGINE })).secBytes
-        : rawSec;
+      const prekeysDoc = tryParsePrekeysBackupJson(rawSec);
+      if (prekeysDoc) {
+        if (targetPrekeyId) {
+          if (!Object.prototype.hasOwnProperty.call(prekeysDoc.keys, targetPrekeyId)) {
+            throw new CliError(`One-time key "${targetPrekeyId}" not found in ${path.basename(secPath)}. Nothing was claimed.`, 2);
+          }
+          secBytes = await materializePrekeyBackupEntry(prekeysDoc.keys[targetPrekeyId]);
+        } else if (u) {
+          throw new CliError("This link uses the permanent receiving key (.sec or recovery seed), not a one-time prekeys .json backup. Nothing was claimed.", 2);
+        } else {
+          preloadedLocalCt = new Uint8Array(fs.readFileSync(path.resolve(target)));
+          const inspected = await PIVAULT2.pivault2Inspect(preloadedLocalCt, { cryptoEngine: ENGINE });
+          if (inspected.protocolVersion !== 2 || preloadedLocalCt.byteLength < 80) {
+            throw new CliError("One-time prekeys .json backup can only unlock PIVAULT2 files.", 2);
+          }
+          const fileSalt = preloadedLocalCt.subarray(32, 48);
+          const rtag = preloadedLocalCt.subarray(48, 80);
+          const entries = Object.entries(prekeysDoc.keys).slice(0, 64);
+          let matched = null;
+          for (const [, entry] of entries) {
+            const candSec = await materializePrekeyBackupEntry(entry);
+            try {
+              const parsedCand = await PIVAULT2.pivault2ParseSec(candSec, { cryptoEngine: ENGINE });
+              const expectedRtag = PIVAULT2.computeBlindedRecipientTag(ENGINE, fileSalt, parsedCand.pkHash);
+              if (ctBytesEq(expectedRtag, rtag)) {
+                matched = candSec;
+                break;
+              }
+            } catch {}
+            candSec.fill(0);
+          }
+          if (!matched) {
+            throw new CliError(`No matching one-time key found in ${path.basename(secPath)} for this sealed file.`, 4);
+          }
+          secBytes = matched;
+        }
+      } else {
+        secBytes = PIVAULT2.isAnyWrappedSec(rawSec)
+          ? (await PIVAULT2.unwrapSecV2(rawSec, secPassphrase, { cryptoEngine: ENGINE })).secBytes
+          : rawSec;
+      }
     }
   } else {
-    throw new CliError("Provide --key <.sec path or PIVAULT-SEED-V2/V1 line>", 2);
+    throw new CliError("Provide --key <.sec, prekeys.json, or PIVAULT-SEED-V2/V1 line>", 2);
   }
 
   try {
@@ -1314,7 +1466,7 @@ async function opPqOpen({ target, secPath = null, paperKey = null, secPassphrase
       burned = res.headers.get("x-brave-burned") === "true";
       ctBytes = new Uint8Array(await res.arrayBuffer());
     } else {
-      ctBytes = new Uint8Array(fs.readFileSync(path.resolve(target)));
+      ctBytes = preloadedLocalCt || new Uint8Array(fs.readFileSync(path.resolve(target)));
     }
     const ctSha = sha256Hex(ctBytes);
     const needsPsk = PIVAULT2.containerRequiresPsk(ctBytes);
@@ -3356,12 +3508,14 @@ const LOCAL_MCP_TOOLS = [
   },
   {
     name: "create_pq_identity",
-    description: "Generate a local 5-Family Sovereign post-quantum keypair (default: 35,613 B PIVPUB02 with X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344-SHAKE; or 14,007 B PIVPUB01 for 3fam) and paper seed, optionally publishing ONLY the public key to create a /to/<id> receive link.",
+    description: "Generate a local 5-Family Sovereign post-quantum keypair (default: 35,613 B PIVPUB02 with X25519 + X448 + ML-KEM-1024 + pi-HQC-256 + FrodoKEM-1344-SHAKE; or 14,007 B PIVPUB01 for 3fam) and paper seed, optionally publishing ONLY the public key (and optional signed one-time PQ prekeys saved to prekeysOutPath) to create a #v.-pinned /to/<id> receive link.",
     inputSchema: {
       type: "object",
       properties: {
         outSecPath: { type: "string" },
         outPubPath: { type: "string" },
+        prekeysOutPath: { type: "string", description: "Optional local .json path to save 1..32 signed one-time PQ prekey seeds (requires publish:true)." },
+        prekeyCount: { type: "integer", minimum: 1, maximum: 32, default: 32, description: "Number of one-time PQ prekeys to generate and upload when prekeysOutPath is set." },
         passphrase: { type: "string", description: "Optional PIVSENC2 passphrase to wrap .sec key." },
         suite: { type: "string", enum: ["5fam", "4fam", "3fam"], default: "5fam", description: "5-Family Sovereign (default: + FrodoKEM-1344), 4-Family BSI-384+, or 3-Family compact." },
         label: { type: "string" },
@@ -3393,13 +3547,13 @@ const LOCAL_MCP_TOOLS = [
   },
   {
     name: "open_pivault",
-    description: "Claim a /s/<id>#pq drop or read a local .pivault container and decrypt strictly locally using a .sec file or PIVAULT-SEED-V1 paper seed. Prefer writeNoteToPath with noEcho:true so decrypted secrets never enter LLM context or transcripts.",
+    description: "Claim a /s/<id>#pq or /s/<id>#pq.<prekeyId> drop or read a local .pivault container and decrypt strictly locally using a .sec file, one-time prekeys .json backup, or PIVAULT-SEED-V2/V1 paper seed. Prefer writeNoteToPath with noEcho:true so decrypted secrets never enter LLM context or transcripts.",
     inputSchema: {
       type: "object",
       properties: {
-        target: { type: "string", description: "URL /s/<id>#pq or local .pivault path." },
-        secPath: { type: "string", description: "Local .sec key path." },
-        paperKey: { type: "string", description: "Or 1-line PIVAULT-SEED-V1 paper key." },
+        target: { type: "string", description: "URL /s/<id>#pq, /s/<id>#pq.<prekeyId>, or local .pivault path." },
+        secPath: { type: "string", description: "Local .sec key path or one-time prekeys .json backup path." },
+        paperKey: { type: "string", description: "Or 1-line PIVAULT-SEED-V2/V1 paper key." },
         secPassphrase: { type: "string" },
         pskPassphrase: { type: "string" },
         expectSigner: { type: "string", description: "Optional expected Ed25519 sender 6-word safety phrase or hex fingerprint." },
@@ -3655,7 +3809,17 @@ export function runMcpServer({ server = DEFAULT_SERVER, input = process.stdin, o
           return okTool(id, r);
         }
         if (name === "create_pq_identity") {
-          const r = await opPqKeygen({ outSecPath: a.outSecPath || null, outPubPath: a.outPubPath || null, passphrase: a.passphrase || "", suite: a.suite || "5fam", label: a.label || "", publish: Boolean(a.publish), server: a.server || server });
+          const r = await opPqKeygen({
+            outSecPath: a.outSecPath || null,
+            outPubPath: a.outPubPath || null,
+            prekeysOutPath: a.prekeysOutPath || null,
+            prekeyCount: a.prekeyCount !== undefined ? a.prekeyCount : null,
+            passphrase: a.passphrase || "",
+            suite: a.suite || "5fam",
+            label: a.label || "",
+            publish: Boolean(a.publish),
+            server: a.server || server,
+          });
           return okTool(id, r);
         }
         if (name === "seal_to_recipient") {
@@ -3891,13 +4055,13 @@ const CMD_SPECS = {
   },
   "receive-init": {
     booleans: new Set(["publish", "json", "help", "h"]),
-    values: new Set(["out", "pub", "pass", "kdf", "profile", "suite", "label", "server"]),
+    values: new Set(["out", "pub", "prekeys-out", "prekeys", "pass", "kdf", "profile", "suite", "label", "server"]),
     optValues: new Set(),
     maxPos: 0,
   },
   "pq-keygen": {
     booleans: new Set(["publish", "json", "help", "h"]),
-    values: new Set(["out", "pub", "pass", "kdf", "profile", "suite", "label", "server"]),
+    values: new Set(["out", "pub", "prekeys-out", "prekeys", "pass", "kdf", "profile", "suite", "label", "server"]),
     optValues: new Set(),
     maxPos: 0,
   },
@@ -4027,11 +4191,11 @@ USAGE:
   node brave-cli.mjs split <key-or-secret> [--k 2] [--n 3] [--otp] [--kind text|code] [--json]
   node brave-cli.mjs combine <share1> <share2> [...] [--kind text|code] [--json]
   node brave-cli.mjs sign-keygen [--out sender.sign.json] [--label name] [--json]
-  node brave-cli.mjs receive-init [--suite 5fam|4fam|3fam] [--out key.sec] [--pub out.pub] [--pass sec-pass] [--kdf argon2id|pbkdf2] [--label name] [--publish] [--server url] [--json]
+  node brave-cli.mjs receive-init [--suite 5fam|4fam|3fam] [--out key.sec] [--pub out.pub] [--prekeys-out prekeys.json] [--prekeys 1..32] [--pass sec-pass] [--kdf argon2id|pbkdf2] [--label name] [--publish] [--server url] [--json]
   node brave-cli.mjs receive-send <pubkey-or-to-url> [--note text] [--file path] [--pass psk] [--kdf argon2id|pbkdf2] [--sign-pq [key.json]] [--sign [key.json]] [--legacy-v1] [--out file.pivault] [--upload] [--burn|--24h|--7d] [--server url] [--json]
-  node brave-cli.mjs receive-open <pivault-or-url> --key <key.sec-or-paper-seed> [--key-pass pass] [--pass psk] [--expect-signer words-or-fp] [--out dir] [--json]
+  node brave-cli.mjs receive-open <pivault-or-url> --key <key.sec|prekeys.json|paper-seed> [--key-pass pass] [--pass psk] [--expect-signer words-or-fp] [--out dir] [--json]
   (Aliases: pq-keygen = receive-init, pq-seal = receive-send, pq-open = receive-open)
-  node brave-cli.mjs verify-release [--url https://brave.new] [--dns] [--dns-host _release.brave.new] [--github jonashertner/brave-new] [--tag v2.0.4] [--manifest RELEASE-MANIFEST.json] [--integrity integrity.json] [--check-assets] [--json]
+  node brave-cli.mjs verify-release [--url https://brave.new] [--dns] [--dns-host _release.brave.new] [--github jonashertner/brave-new] [--tag v2.0.5] [--manifest RELEASE-MANIFEST.json] [--integrity integrity.json] [--check-assets] [--json]
   node brave-cli.mjs fs <init|add|ls|tree|cat|get|mkdir|rm|mv|log|verify|restore|export-offline|import-offline|recover-key|lease|revoke-lease|ask|mount-mcp|proposals|accept-proposal|discard-proposal|sync|mount> [...]
   (Alias: bravefs = fs)
   node brave-cli.mjs serve [--host 127.0.0.1] [--port 8787] [--data-dir ./data] [--auth-token secret] [--cas-token secret] [--allow-unauthenticated]
@@ -4164,11 +4328,24 @@ export async function cliMain(argv = process.argv.slice(2)) {
   }
 
   if (cmd === "pq-keygen" || cmd === "receive-init") {
-    const res = await opPqKeygen({ outSecPath: flags.out || null, outPubPath: flags.pub || null, passphrase: flags.pass || "", kdf: flags.kdf || "argon2id", argon2Profile: Number(flags.profile || 1), suite: flags.suite || "5fam", label: flags.label || "", publish: Boolean(flags.publish), server });
+    const res = await opPqKeygen({
+      outSecPath: flags.out || null,
+      outPubPath: flags.pub || null,
+      prekeysOutPath: flags["prekeys-out"] || null,
+      prekeyCount: flags.prekeys !== undefined ? Number(flags.prekeys) : null,
+      passphrase: flags.pass || "",
+      kdf: flags.kdf || "argon2id",
+      argon2Profile: Number(flags.profile || 1),
+      suite: flags.suite || "5fam",
+      label: flags.label || "",
+      publish: Boolean(flags.publish),
+      server,
+    });
     if (flags.json) { process.stdout.write(JSON.stringify(res, null, 2) + "\n"); return 0; }
     process.stdout.write(`${res.sealCode} · SAFETY WORDS: ${res.safetyWords}\nSHA3-256: ${res.fingerprint}\nPAPER SEED: ${res.paperKey}\n`);
     if (res.secPath) process.stdout.write(`SECRET KEY: ${res.secPath}\n`);
     if (res.pubPath) process.stdout.write(`PUBLIC KEY: ${res.pubPath}\n`);
+    if (res.prekeysPath) process.stdout.write(`PREKEYS BACKUP: ${res.prekeysPath} (${res.prekeysUploaded} one-time PQ prekey(s))\n`);
     if (res.receiveUrl) process.stdout.write(`RECEIVE LINK: ${res.receiveUrl}\n`);
     return 0;
   }

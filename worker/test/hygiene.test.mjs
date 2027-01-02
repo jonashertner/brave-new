@@ -370,7 +370,7 @@ test("Open-source repo files (MIT LICENSE, .gitignore, README.md) and PWA / soci
   // Verify site/_headers matches strict v1.0.0 CSP (wasm-unsafe-eval + scoped DoH + loopback local AI connect-src), Early Hints & edge caching rules
   const hdrs = fs.readFileSync(path.join(SITE, "_headers"), "utf8");
   assert.match(hdrs, /default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https:\/\/cloudflare-dns\.com https:\/\/dns\.google http:\/\/127\.0\.0\.1:\* http:\/\/localhost:\*; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';/);
-  assert.match(hdrs, /Link: <\/styles\.css>; rel=preload; as=style, <\/art-seeds\.avif>; rel=preload; as=image, <\/api\/openapi\.json>; rel="service-desc", <\/llms\.txt>; rel="describedby", <\/\.well-known\/agent\.json>; rel="https:\/\/a2a-protocol\.org\/rel\/agent-card"/);
+  assert.match(hdrs, /Link: <\/styles\.css>; rel=preload; as=style; integrity="sha256-[A-Za-z0-9+\/=]{43,44}", <\/art-seeds\.avif>; rel=preload; as=image, <\/api\/openapi\.json>; rel="service-desc", <\/llms\.txt>; rel="describedby", <\/\.well-known\/agent\.json>; rel="https:\/\/a2a-protocol\.org\/rel\/agent-card"/);
   assert.match(hdrs, /Strict-Transport-Security: max-age=31536000; includeSubDomains; preload/);
   assert.match(hdrs, /Referrer-Policy: no-referrer/);
   assert.match(hdrs, /Permissions-Policy: camera=\(\), microphone=\(\), geolocation=\(\)/);
@@ -659,12 +659,12 @@ test("Service Worker site/sw.js NEVER caches /api/*, /s/*, /to/*, /p/*, /mcp; in
   assert.equal(await (await onlineResp).text(), "fresh-v1.0.0-html", "sw.js MUST serve fresh network response when online (Network-First)");
 
   const deletedCaches = [];
-  sandbox.caches.keys = async () => ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1", "brave-new-v2.0.0-r1", "brave-new-v2.0.1-r1", "brave-new-v2.0.2-r1", "brave-new-v2.0.3-r1", "brave-new-v2.0.4-r1"];
+  sandbox.caches.keys = async () => ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1", "brave-new-v2.0.0-r1", "brave-new-v2.0.1-r1", "brave-new-v2.0.2-r1", "brave-new-v2.0.3-r1", "brave-new-v2.0.4-r1", "brave-new-v2.0.5-r1"];
   sandbox.caches.delete = async (k) => { deletedCaches.push(k); return true; };
   let actP = null;
   listeners.activate({ waitUntil(p) { actP = p; } });
   await actP;
-  assert.deepEqual(deletedCaches, ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1", "brave-new-v2.0.0-r1", "brave-new-v2.0.1-r1", "brave-new-v2.0.2-r1", "brave-new-v2.0.3-r1"], "sw.js activate MUST purge legacy caches");
+  assert.deepEqual(deletedCaches, ["brave-new-v1", "brave-new-v1.0.0-r2", "brave-new-v1.0.0-r3", "brave-new-v1.0.0-r4", "brave-new-v1.0.0-r5", "brave-new-v1.0.0-r6", "brave-new-v1.0.1-r1", "brave-new-v2.0.0-r1", "brave-new-v2.0.1-r1", "brave-new-v2.0.2-r1", "brave-new-v2.0.3-r1", "brave-new-v2.0.4-r1"], "sw.js activate MUST purge legacy caches");
 });
 
 test("Deterministic SHA-256 integrity manifest matches every shipped asset on disk (47/47)", () => {

@@ -875,9 +875,9 @@ async function main() {
   pass('FrodoKEM-1344-SHAKE (FO implicit rejection) & 5-Family Sovereign PIVAULT2 (0x0209/0x020A, bitmap 0x002F/0x006F) verified');
 
   // =========================================================================
-  // Suite 14: Live OpenSSL 4.1.0 Two-Way NIST FIPS 205 SLH-DSA-SHAKE-256f Interop
+  // Suite 14: Live OpenSSL 3.5+ / 4.x Two-Way NIST FIPS 205 SLH-DSA-SHAKE-256f Interop
   // =========================================================================
-  banner('14. NIST FIPS 205 SLH-DSA-SHAKE-256f Live OpenSSL 4.1.0 Two-Way Interop');
+  banner('14. NIST FIPS 205 SLH-DSA-SHAKE-256f Live OpenSSL 3.5+ / 4.x Two-Way Interop');
 
   {
     const osslBin = fs.existsSync('/opt/homebrew/bin/openssl') ? '/opt/homebrew/bin/openssl' : 'openssl';
@@ -887,7 +887,7 @@ async function main() {
       const msgPath = path.join(tmpDir, 'msg.bin');
       fs.writeFileSync(msgPath, msgBytes);
 
-      // Direction 1: OpenSSL 4.1.0 generates key & deterministic sig -> JS verifies & matches BIT-FOR-BIT!
+      // Direction 1: OpenSSL 3.5+ / 4.x generates key & deterministic sig -> JS verifies & matches BIT-FOR-BIT!
       const osslSkDer = path.join(tmpDir, 'ossl-sk.der');
       const osslSigPath = path.join(tmpDir, 'ossl.sig');
       execFileSync(osslBin, ['genpkey', '-algorithm', 'SLH-DSA-SHAKE-256f', '-outform', 'DER', '-out', osslSkDer]);
@@ -901,7 +901,7 @@ async function main() {
       const jsDetSig = slhDsaSign(msgBytes, skFromOssl, { cryptoEngine: engine, deterministic: true });
       assert.equal(Buffer.compare(jsDetSig, osslSig), 0, 'JS deterministic SLH-DSA-SHAKE-256f sig MUST match OpenSSL 49,856 bytes BIT-FOR-BIT');
 
-      // Direction 2: JS generates fresh key & signs -> OpenSSL 4.1.0 verifies!
+      // Direction 2: JS generates fresh key & signs -> OpenSSL 3.5+ / 4.x verifies!
       const jsKp = slhDsaKeyGen(engine);
       assert.equal(jsKp.pk.byteLength, SLH_PK_BYTES);
       assert.equal(jsKp.sk.byteLength, SLH_SK_BYTES);
@@ -923,7 +923,7 @@ async function main() {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }
-  pass('NIST FIPS 205 SLH-DSA-SHAKE-256f TWO-WAY bit-for-bit OpenSSL 4.1.0 interop & PIVAULT-RECEIPT-V2 verified');
+  pass('NIST FIPS 205 SLH-DSA-SHAKE-256f TWO-WAY bit-for-bit OpenSSL 3.5+ / 4.x interop & PIVAULT-RECEIPT-V2 verified');
 
   // =========================================================================
   // Suite 15: XChaCha20 / ChaCha20 RFC 8439 + DualHash512 OpenSSL Parity + BNE2 0x08 + 2-of-2 OTP

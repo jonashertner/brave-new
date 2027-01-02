@@ -1,5 +1,5 @@
 /**
- * Zero-Toolchain Deterministic i64 WebAssembly Bytecode Emitter for brave.new v2.0.4
+ * Zero-Toolchain Deterministic i64 WebAssembly Bytecode Emitter for brave.new v2.0.5
  *
  * Emits site/crypto-accel.wasm (< 12 KB, 100% deterministic SHA-256 on every OS/CPU)
  * with ZERO external compilers (no clang, rustc, wat2wasm, or emscripten).

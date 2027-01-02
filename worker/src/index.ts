@@ -76,7 +76,7 @@ export function getStrictCsp(): string {
 
 const DISCOVERY_LINK =
   '</api/openapi.json>; rel="service-desc", </llms.txt>; rel="describedby", </.well-known/agent.json>; rel="https://a2a-protocol.org/rel/agent-card"';
-const EARLY_HINTS_LINK = `</styles.css>; rel=preload; as=style, </art-seeds.avif>; rel=preload; as=image, ${DISCOVERY_LINK}`;
+const EARLY_HINTS_LINK = `</styles.css>; rel=preload; as=style; integrity="sha256-NxW2h0T9fuUKuTvQtbdXtW2YxXM6/xzwQxRRHIDSPX0=", </art-seeds.avif>; rel=preload; as=image, ${DISCOVERY_LINK}`;
 
 const INFRA_DOCS: Record<string, { asset: string; contentType: string }> = {
   "/spec/bne2": { asset: "/_docs/BNE2-SPEC.md", contentType: "text/markdown; charset=utf-8" },

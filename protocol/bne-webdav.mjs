@@ -312,6 +312,7 @@ export async function startWebDavMount({
   readOnly = false,
   deviceId = "webdav",
   sigMode = null,
+  username: rawUsername = "bravefs",
   authToken = null,
   maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES,
 } = {}) {
@@ -323,8 +324,19 @@ export async function startWebDavMount({
 
   const treeMod = await loadTreeMod();
   const effectiveReadOnly = Boolean(readOnly) || (authCtx.kind === "lease" && authCtx.mode !== "propose-rw");
-  const username = "bravefs";
-  const token = authToken || crypto.randomBytes(24).toString("base64url");
+  const username = String(rawUsername || "bravefs");
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(username)) {
+    throw new Error("Invalid WebDAV username: use 1..64 ASCII letters, digits, '.', '_' or '-'");
+  }
+  let token;
+  if (authToken !== null && authToken !== undefined && authToken !== "") {
+    token = String(authToken);
+    if (token.length < 12 || /[\x00-\x20\x7f:@'"]/.test(token)) {
+      throw new Error("Invalid WebDAV authToken: must be at least 12 characters with no whitespace, quotes, ':', or '@'");
+    }
+  } else {
+    token = crypto.randomBytes(24).toString("base64url");
+  }
   const expectedBasic = Buffer.from(`${username}:${token}`, "utf8").toString("base64");
   const locks = new Map();
   let actualPort = Number(port) || 0;
@@ -787,7 +799,7 @@ export async function startWebDavMount({
   const addr = server.address();
   actualPort = addr.port;
   const baseUrl = `http://127.0.0.1:${actualPort}`;
-  const authUrl = `http://${username}:${token}@127.0.0.1:${actualPort}/`;
+  const authUrl = `http://${encodeURIComponent(username)}:${encodeURIComponent(token)}@127.0.0.1:${actualPort}/`;
 
   return {
     server,
@@ -802,7 +814,9 @@ export async function startWebDavMount({
     mountCommands: {
       macosFinder: `open "${authUrl}"`,
       macosCli: `mkdir -p ~/bravefs-mnt && mount_webdav "${authUrl}" ~/bravefs-mnt`,
-      linuxGio: `gio mount "dav://${username}@127.0.0.1:${actualPort}/"`,
+      linuxGio: `gio mount "dav://${encodeURIComponent(username)}@127.0.0.1:${actualPort}/"`,
+      rclone: `rclone lsf :webdav: --webdav-url "${baseUrl}/" --webdav-user "${username}" --webdav-pass "$(rclone obscure '${token}')"`,
+      curl: `curl -u "${username}:${token}" -X PROPFIND -H "Depth: 1" "${baseUrl}/"`,
     },
     close() {
       server.closeAllConnections?.();

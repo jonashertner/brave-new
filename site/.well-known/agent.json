@@ -2,7 +2,7 @@
   "schema": "https://a2a-protocol.org/rel/agent-card",
   "protocolVersion": "1.0",
   "name": "brave.new",
-  "version": "2.0.4",
+  "version": "2.0.5",
   "description": "Zero-knowledge encrypted secret and file handoff protocol for humans and AI agents. Plaintext and decryption keys stay strictly on the sender and recipient devices.",
   "url": "https://brave.new/",
   "provider": {

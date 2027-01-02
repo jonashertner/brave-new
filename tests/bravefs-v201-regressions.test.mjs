@@ -408,12 +408,12 @@ test("BUG-21, BUG-23, BUG-24, BUG-25, BUG-26, BUG-27, BUG-28, BUG-29 & BUG-31: o
       wdKey.wipe();
     }
 
-    // BUG-29 & BUG-33: Version 2.0.4 unified across all manifests & Permissions-Policy clean
-    assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version, "2.0.4");
-    assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT, "worker/package.json"), "utf8")).version, "2.0.4");
-    assert.equal(JSON.parse(fs.readFileSync(path.join(SITE_DIR, ".well-known/agent.json"), "utf8")).version, "2.0.4");
-    assert.equal(JSON.parse(fs.readFileSync(path.join(SITE_DIR, ".well-known/mcp/server-card.json"), "utf8")).version, "2.0.4");
-    assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT, "supply-chain/RELEASE-MANIFEST.json"), "utf8")).release, "2.0.4");
+    // BUG-29 & BUG-33: Version 2.0.5 unified across all manifests & Permissions-Policy clean
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version, "2.0.5");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT, "worker/package.json"), "utf8")).version, "2.0.5");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(SITE_DIR, ".well-known/agent.json"), "utf8")).version, "2.0.5");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(SITE_DIR, ".well-known/mcp/server-card.json"), "utf8")).version, "2.0.5");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT, "supply-chain/RELEASE-MANIFEST.json"), "utf8")).release, "2.0.5");
     assert.equal(fs.readFileSync(path.join(SITE_DIR, "_headers"), "utf8").includes("interest-cohort"), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

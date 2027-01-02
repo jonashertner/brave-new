@@ -26,6 +26,85 @@ const STRICT_LOOPBACK_RAW_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 export const STARTER_FOLDERS = ["/Documents", "/Personal"];
 
+/**
+ * Parses a sync conflict copy (`<stem>.conflict-<device>-<8hex><ext>`) or
+ * proposal merge conflict copy (`<stem>.proposal-<8hex>[-N]<ext>`) and returns
+ * its pairing with the original vault path, or null for ordinary files.
+ */
+export function parseConflictEntryPath(vaultPath) {
+  const norm = bfs.normalizeVaultPath(vaultPath || "/");
+  if (norm === "/") return null;
+  const slash = norm.lastIndexOf("/");
+  const dir = slash > 0 ? norm.slice(0, slash) : "/";
+  const base = norm.slice(slash + 1);
+  let kind = null;
+  let originalName = "";
+  let tag = "";
+  const syncM = /^(.+)\.conflict-([a-zA-Z0-9_-]{1,24})-([0-9a-f]{8})(\.[^./]{1,31})?$/.exec(base);
+  if (syncM) {
+    kind = "sync";
+    originalName = `${syncM[1]}${syncM[4] || ""}`;
+    tag = `${syncM[2]} (${syncM[3]})`;
+  } else {
+    const propM = /^(.+)\.proposal-([0-9a-f]{8}(?:-\d+)?)(\.[^./]{1,31})?$/.exec(base);
+    if (propM) {
+      kind = "proposal";
+      originalName = `${propM[1]}${propM[3] || ""}`;
+      tag = `proposal ${propM[2]}`;
+    }
+  }
+  if (!kind || !originalName || originalName === base) return null;
+  try {
+    bfs.assertVaultSegment(originalName);
+  } catch {
+    return null;
+  }
+  const originalPath = dir === "/" ? `/${originalName}` : `${dir}/${originalName}`;
+  return { kind, conflictPath: norm, originalPath, conflictName: base, originalName, tag };
+}
+
+/**
+ * Verifies that a user-saved recovery seed (`BRAVEFS-SEED-V1...`) or `.bravefs-key`
+ * JSON text unlocks the currently open vault, wiping any temporary key material.
+ */
+export async function verifyRecoveryBackupMatches(vaultAuth, candidateText, { passphrase = "" } = {}) {
+  if (!vaultAuth || vaultAuth.kind !== "vault-owner" || !vaultAuth.vaultId) {
+    return { ok: false, error: "Open your folders as owner before checking a backup." };
+  }
+  const trimmed = String(candidateText || "").trim();
+  if (!trimmed) {
+    return { ok: false, error: "Paste your recovery seed or choose a saved .bravefs-key file first." };
+  }
+  const isSeed = /^BRAVEFS-SEED-V1E?[\s-]/i.test(trimmed);
+  const source = isSeed ? "seed" : "keyfile";
+  if (!isSeed && bfs.isEncryptedKeyFileText(trimmed) && !passphrase) {
+    return { ok: false, source, needsPassphrase: true, error: "Enter the password for this encrypted .bravefs-key file." };
+  }
+  let vk = null;
+  try {
+    vk = await bfs.loadVaultKey(trimmed, { passphrase });
+    if (vk.vaultId !== vaultAuth.vaultId) {
+      return {
+        ok: false,
+        source,
+        vaultId: vk.vaultId,
+        safetyWords: vk.safetyWords,
+        error: "That backup belongs to a different vault (safety phrase does not match this one).",
+      };
+    }
+    return {
+      ok: true,
+      source,
+      vaultId: vk.vaultId,
+      safetyWords: vk.safetyWords,
+    };
+  } catch (e) {
+    return { ok: false, source, error: e?.message || "Could not verify that recovery backup." };
+  } finally {
+    vk?.wipe?.();
+  }
+}
+
 export const LOCAL_AI_PRESETS = [
   { id: "ollama", label: "Ollama", endpoint: "http://127.0.0.1:11434", shortHost: "127.0.0.1:11434" },
   { id: "lmstudio", label: "LM Studio", endpoint: "http://127.0.0.1:1234", shortHost: "127.0.0.1:1234" },
@@ -1524,6 +1603,53 @@ export async function mountFilesRoom(mount) {
     }
   }
 
+  async function resolveConflictEntry(conflictInfo, choice) {
+    if (!isOwner() || state.busy || isArchiveMode() || state.store?.readOnly) return;
+    state.busy = true;
+    state.errorMsg = "";
+    state.statusMsg = choice === "use-conflict"
+      ? `Replacing ${conflictInfo.originalName} with conflict copy...`
+      : `Removing conflict copy ${conflictInfo.conflictName}...`;
+    renderFolders();
+    try {
+      if (choice === "keep-original") {
+        const res = await bfs.commitVaultMutations(
+          state.store,
+          state.auth,
+          [{ op: "rm", path: conflictInfo.conflictPath, recursive: false }],
+          { authorNote: `Resolve conflict: keep ${conflictInfo.originalName}` }
+        );
+        markMutated();
+        state.statusMsg = `Kept ${conflictInfo.originalName} and removed conflict copy (version #${res.seq}).`;
+      } else if (choice === "use-conflict") {
+        const readRes = await bfs.readFile(state.store, state.auth, conflictInfo.conflictPath);
+        const res = await bfs.commitVaultMutations(
+          state.store,
+          state.auth,
+          [
+            {
+              op: "put",
+              path: conflictInfo.originalPath,
+              bytes: readRes.bytes,
+              mime: readRes.entry?.mime || bfs.guessMime(conflictInfo.originalName),
+              mtime: Date.now(),
+            },
+            { op: "rm", path: conflictInfo.conflictPath, recursive: false },
+          ],
+          { authorNote: `Resolve conflict: replace ${conflictInfo.originalName} with ${conflictInfo.conflictName}` }
+        );
+        markMutated();
+        state.statusMsg = `Replaced ${conflictInfo.originalName} with the conflict version (version #${res.seq}).`;
+      }
+    } catch (e) {
+      state.errorMsg = e?.message || "Could not resolve conflict.";
+      state.statusMsg = "";
+    } finally {
+      state.busy = false;
+      renderFolders();
+    }
+  }
+
   async function deleteEntry(entry) {
     if (!canWrite() || state.busy) return;
     state.busy = true;
@@ -2556,6 +2682,80 @@ export async function mountFilesRoom(mount) {
               },
             })
           ),
+          el("details", { class: "quiet-details", id: "fs-verify-backup-details" },
+            el("summary", { text: "Test your saved backup" }),
+            (() => {
+              let loadedKeyText = "";
+              const verifyInput = el("input", {
+                type: "text",
+                id: "fs-verify-backup-input",
+                class: "input mono",
+                autocomplete: "off",
+                placeholder: "Paste your saved recovery seed (BRAVEFS-SEED-V1-...)",
+                "aria-label": "Paste saved recovery seed to verify",
+              });
+              const verifyPassInput = el("input", {
+                type: "password",
+                id: "fs-verify-backup-pass",
+                class: "input",
+                autocomplete: "off",
+                placeholder: "Password for encrypted .bravefs-key file",
+                "aria-label": "Password for encrypted key file",
+                hidden: true,
+              });
+              const verifyFileIn = el("input", {
+                type: "file",
+                accept: ".bravefs-key,.json,application/json,text/plain",
+                class: "sr-only",
+                "aria-label": "Choose saved .bravefs-key file to verify",
+              });
+              const verifyStatus = el("p", { class: "caption", id: "fs-verify-backup-status", role: "status", hidden: true });
+              const runCheck = async () => {
+                const candidate = loadedKeyText || verifyInput.value;
+                verifyStatus.hidden = false;
+                verifyStatus.className = "caption";
+                verifyStatus.textContent = "Checking backup...";
+                const res = await verifyRecoveryBackupMatches(state.auth, candidate, { passphrase: verifyPassInput.value });
+                if (res.needsPassphrase) {
+                  verifyPassInput.hidden = false;
+                  verifyStatus.className = "alert-err";
+                  verifyStatus.textContent = res.error;
+                  verifyPassInput.focus();
+                  return;
+                }
+                if (res.ok) {
+                  verifyStatus.className = "note-callout";
+                  verifyStatus.textContent = `Verified: matches this vault (${res.safetyWords}).`;
+                } else {
+                  verifyStatus.className = "alert-err";
+                  verifyStatus.textContent = res.error || "Backup did not match this vault.";
+                }
+              };
+              verifyInput.addEventListener("input", () => {
+                loadedKeyText = "";
+                verifyPassInput.hidden = !bfs.isEncryptedKeyFileText(verifyInput.value);
+              });
+              verifyFileIn.addEventListener("change", async () => {
+                const f = verifyFileIn.files?.[0];
+                if (!f) return;
+                loadedKeyText = await f.text();
+                verifyInput.value = f.name;
+                verifyPassInput.hidden = !bfs.isEncryptedKeyFileText(loadedKeyText);
+                verifyFileIn.value = "";
+              });
+              return el("div", { class: "auditor-content stack" },
+                el("p", { class: "caption", text: "Confirm that the recovery sheet or .bravefs-key you saved actually unlocks this vault before storing important files." }),
+                verifyInput,
+                verifyPassInput,
+                el("div", { class: "row" },
+                  verifyFileIn,
+                  el("button", { type: "button", id: "fs-verify-backup-btn", class: "btn-outline btn-sm", text: "Check backup", onclick: runCheck }),
+                  el("button", { type: "button", class: "quiet-btn", text: "Choose .bravefs-key", onclick: () => verifyFileIn.click() })
+                ),
+                verifyStatus
+              );
+            })()
+          ),
           el("details", { class: "quiet-details", id: "fs-advanced-key-details" },
             el("summary", { text: "Advanced key options" }),
             el("div", { class: "auditor-content" },
@@ -2672,8 +2872,9 @@ export async function mountFilesRoom(mount) {
       frag.append(dropBar, newFolderForm);
     }
 
+    const conflictHost = el("div", { class: "fs-conflict-host" });
     const listHost = el("div", { class: "fs-list-host" });
-    frag.append(listHost);
+    frag.append(conflictHost, listHost);
 
     paneFolders.textContent = "";
     paneFolders.append(frag);
@@ -2692,12 +2893,81 @@ export async function mountFilesRoom(mount) {
         }
       } catch (e) {
         if (myListGen !== listGen || !listHost.isConnected) return;
+        conflictHost.textContent = "";
         listHost.textContent = "";
         listHost.append(el("p", { class: "alert-err", text: e?.message || "Could not list folder." }));
         return;
       }
 
       if (myListGen !== listGen || !listHost.isConnected) return;
+
+      conflictHost.textContent = "";
+      if (!q && isOwner() && !isArchiveMode() && !state.store?.readOnly) {
+        const byPath = new Map(entries.map((e) => [e.path, e]));
+        const conflicts = [];
+        for (const entry of entries) {
+          if (entry.kind !== "file") continue;
+          const info = parseConflictEntryPath(entry.path);
+          if (info) conflicts.push({ entry, info, origEntry: byPath.get(info.originalPath) || null });
+        }
+        if (conflicts.length > 0) {
+          const card = el("div", { class: "panel-card fs-conflict-card", id: "fs-conflict-card" },
+            el("strong", {
+              class: "card-h",
+              text: `${conflicts.length} sync conflict${conflicts.length === 1 ? "" : "s"} in this folder`,
+            }),
+            el("p", {
+              class: "caption",
+              text: "Two devices or suggested edits changed the same file. Both versions were kept safely. Preview each copy and choose which version to keep.",
+            })
+          );
+          for (const { entry, info, origEntry } of conflicts) {
+            const detailText = origEntry
+              ? `Conflict copy (${formatBytes(entry.size)}, ${info.tag}) alongside ${info.originalName} (${formatBytes(origEntry.size)})`
+              : `Conflict copy (${formatBytes(entry.size)}, ${info.tag}) for ${info.originalName}`;
+            card.append(
+              el("div", { class: "fs-row" },
+                el("div", { class: "stack" },
+                  el("span", { class: "fs-entry-name mono", text: entry.name }),
+                  el("span", { class: "caption", text: detailText })
+                ),
+                el("div", { class: "fs-row-btns" },
+                  el("button", {
+                    type: "button",
+                    class: "quiet-btn",
+                    disabled: state.busy,
+                    text: "Preview",
+                    onclick: async () => {
+                      try {
+                        const res = await bfs.readFile(state.store, state.auth, entry.path);
+                        showPreviewModal(entry.name, entry.mime || bfs.guessMime(entry.name), res.bytes);
+                      } catch (e) {
+                        state.errorMsg = e?.message || "Could not preview conflict copy.";
+                        renderFolders();
+                      }
+                    },
+                  }),
+                  el("button", {
+                    type: "button",
+                    class: "btn-outline btn-sm",
+                    disabled: state.busy,
+                    text: "Keep original",
+                    onclick: () => resolveConflictEntry(info, "keep-original"),
+                  }),
+                  el("button", {
+                    type: "button",
+                    class: "btn-primary btn-sm",
+                    disabled: state.busy,
+                    text: "Use conflict version",
+                    onclick: () => resolveConflictEntry(info, "use-conflict"),
+                  })
+                )
+              )
+            );
+          }
+          conflictHost.append(card);
+        }
+      }
 
       entries.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1));
       const rowsFrag = document.createDocumentFragment();

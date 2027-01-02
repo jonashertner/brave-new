@@ -698,7 +698,7 @@ test("MEDIUM-1, MEDIUM-4, MEDIUM-8, MEDIUM-9, LOW-1, LOW-2, LOW-6 & LOW-7: Shami
   assert.ok(svg.includes("&quot;"));
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "supply-chain/RELEASE-MANIFEST.json"), "utf8"));
   assert.match(manifest.releaseSeal, /^SEAL #[0-9A-F]{4}·[0-9A-F]{4}$/);
-  assert.equal(manifest.release, "2.0.4");
+  assert.equal(manifest.release, "2.0.5");
 
   // LOW-2: spec documents BRAVEFS-SEED-V1E- identically in both locations
   const specA = fs.readFileSync(path.join(ROOT, "spec/BRAVEFS-SPEC.md"), "utf8");

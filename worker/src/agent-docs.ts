@@ -7,7 +7,7 @@
  * browser or via `node brave-cli.mjs mcp` (stdio).
  */
 
-export const VERSION = "2.0.4";
+export const VERSION = "2.0.5";
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 const MAX_MCP_BODY_BYTES = 65536;
 const ID_RE = /^[A-Za-z0-9_-]{12,64}$/;

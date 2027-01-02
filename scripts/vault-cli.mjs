@@ -20,7 +20,7 @@ import path from "node:path";
 const DEC = new TextDecoder();
 const ENC = new TextEncoder();
 const VAULT_MCP_PROTOCOL_VERSION = "2025-03-26";
-const VAULT_CLI_VERSION = "2.0.4";
+const VAULT_CLI_VERSION = "2.0.5";
 const MAX_MCP_MESSAGE_BYTES = 16 * 1024 * 1024; // 16 MiB stdin frame cap
 const MAX_MCP_READ_BYTES = 4 * 1024 * 1024; // 4 MiB response cap per fs_read
 const MAX_MCP_WRITE_BYTES = 4 * 1024 * 1024; // 4 MiB payload cap per fs_propose_write
@@ -98,7 +98,7 @@ function printVaultHelp() {
 
 USAGE (alias: bravefs):
   node brave-cli.mjs fs init <store> --key <file.bravefs-key> [--pass <secret>] [--label <name>] [--split 2-of-3] [--sig-mode hybrid|ed25519] [--device <name>] [--json]
-  node brave-cli.mjs fs add <store> --key <file.bravefs-key> <local-path> --to </fs/path> [--pass <secret>] [--note <msg>] [--device <name>] [--sig-mode hybrid|ed25519] [--json]
+  node brave-cli.mjs fs add <store> --key <file.bravefs-key> <local-path> [more-paths...] [--to </fs/path>] [--pass <secret>] [--note <msg>] [--device <name>] [--sig-mode hybrid|ed25519] [--json]
   node brave-cli.mjs fs ls <store> (--key <file> | --lease <token>) [path] [--pass <secret>] [--json]
   node brave-cli.mjs fs tree <store> (--key <file> | --lease <token>) [path] [--pass <secret>] [--json]
   node brave-cli.mjs fs cat <store> (--key <file> | --lease <token>) </fs/path> [--pass <secret>]
@@ -120,7 +120,7 @@ USAGE (alias: bravefs):
   node brave-cli.mjs fs accept-proposal <store> --key <file> <snapId> [--pass <secret>] [--note <msg>] [--device <name>] [--json]
   node brave-cli.mjs fs discard-proposal <store> --key <file> <snapId> [--pass <secret>] [--json]
   node brave-cli.mjs fs sync <local-store> <remote-store> --key <file> [--token <cas-bearer>] [--pass <secret>] [--device <name>] [--sig-mode hybrid|ed25519] [--json]
-  node brave-cli.mjs fs mount <store> (--key <file> | --lease <token>) [--port 0] [--ro] [--pass <secret>] [--device <name>] [--json]
+  node brave-cli.mjs fs mount <store> (--key <file> | --lease <token>) [--port 0] [--ro] [--user <name>] [--auth-token <secret>] [--pass <key-pass>] [--device <name>] [--json]
 `);
 }
 
@@ -846,20 +846,28 @@ export async function runVaultCli(argv) {
   }
 
   if (sub === "add") {
-    const [storeSpec, localPath] = pos;
-    if (!storeSpec || !localPath) {
-      throw makeVaultCliError("Usage: fs add <store> --key <file.bravefs-key> <local-path> --to </fs/path>", 2);
+    const [storeSpec, ...localPaths] = pos;
+    if (!storeSpec || localPaths.length === 0) {
+      throw makeVaultCliError("Usage: fs add <store> --key <file.bravefs-key> <local-path> [more-paths...] [--to </fs/path>]", 2);
     }
     const store = storeMod.openStore(storeSpec, { token: flags.token || "" });
     const vk = await resolveAuthFromFlags(flags, treeMod, { allowLease: false });
     try {
-      const res = await treeMod.addLocalPath(store, vk, localPath, flags.to || "/" + path.basename(localPath), {
-        deviceId,
-        authorNote: flags.note || "",
-        sigMode: flags["sig-mode"] || null,
-      });
-      if (flags.json) process.stdout.write(JSON.stringify({ ok: true, ...res }, null, 2) + "\n");
-      else process.stdout.write(`COMMITTED ${res.snapId} (seq=${res.seq}, ${res.operations.length} op(s), ${res.sigAlg})\n`);
+      const t0 = Date.now();
+      const res = localPaths.length === 1
+        ? await treeMod.addLocalPath(store, vk, localPaths[0], flags.to || "/" + path.basename(localPaths[0]), {
+            deviceId,
+            authorNote: flags.note || "",
+            sigMode: flags["sig-mode"] || null,
+          })
+        : await treeMod.addLocalPaths(store, vk, localPaths, flags.to || "/", {
+            deviceId,
+            authorNote: flags.note || "",
+            sigMode: flags["sig-mode"] || null,
+          });
+      const elapsedMs = Date.now() - t0;
+      if (flags.json) process.stdout.write(JSON.stringify({ ok: true, elapsedMs, ...res }, null, 2) + "\n");
+      else process.stdout.write(`COMMITTED ${res.snapId} (seq=${res.seq}, ${res.filesAdded ?? res.operations.length} file(s), ${res.operations.length} op(s), ${res.sigAlg}, ${elapsedMs} ms)\n`);
       return 0;
     } finally {
       vk.wipe();
@@ -1594,7 +1602,7 @@ export async function runVaultCli(argv) {
   if (sub === "mount") {
     const [storeSpec] = pos;
     if (!storeSpec) {
-      throw makeVaultCliError("Usage: fs mount <store> (--key <file> | --lease <token>) [--port 0] [--ro]", 2);
+      throw makeVaultCliError("Usage: fs mount <store> (--key <file> | --lease <token>) [--port 0] [--ro] [--user <name>] [--auth-token <secret>]", 2);
     }
     const store = storeMod.openStore(storeSpec, { token: flags.token || "" });
     const auth = await resolveAuthFromFlags(flags, treeMod, { allowLease: true });
@@ -1602,6 +1610,8 @@ export async function runVaultCli(argv) {
     if (!Number.isSafeInteger(port) || port < 0 || port > 65535) {
       throw makeVaultCliError("--port must be an integer between 0 and 65535", 2);
     }
+    const customAuthToken = flags["auth-token"] || process.env.BRAVEFS_WEBDAV_TOKEN || null;
+    const customUser = flags.user || "bravefs";
     const mounted = await webdavMod.startWebDavMount({
       store,
       vaultKey: auth.kind === "vault-owner" ? auth : null,
@@ -1611,6 +1621,8 @@ export async function runVaultCli(argv) {
       readOnly: Boolean(flags.ro),
       deviceId,
       sigMode: flags["sig-mode"] || null,
+      username: customUser,
+      authToken: customAuthToken,
     });
     const info = {
       ok: true,
@@ -1627,10 +1639,12 @@ export async function runVaultCli(argv) {
       process.stdout.write(JSON.stringify(info, null, 2) + "\n");
     } else {
       process.stderr.write(`bravefs WebDAV mount active on ${mounted.baseUrl} (scope=${mounted.scopePath}, readOnly=${mounted.readOnly})\n`);
-      process.stderr.write(`  Zero plaintext temp files on disk; ephemeral Basic/Bearer auth enabled.\n`);
+      process.stderr.write(`  Zero plaintext temp files on disk; Basic/Bearer auth enabled (user=${mounted.username}).\n`);
       process.stderr.write(`  macOS Finder:  ${mounted.mountCommands.macosFinder}\n`);
       process.stderr.write(`  macOS CLI:     ${mounted.mountCommands.macosCli}\n`);
       process.stderr.write(`  Linux (gio):   ${mounted.mountCommands.linuxGio}\n`);
+      process.stderr.write(`  rclone:        ${mounted.mountCommands.rclone}\n`);
+      process.stderr.write(`  curl:          ${mounted.mountCommands.curl}\n`);
     }
     return null; // keeps HTTP server open
   }
